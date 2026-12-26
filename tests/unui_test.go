@@ -100,6 +100,8 @@ func TestUIErrors(t *testing.T) {
 		{"<p>x</p>", "p {\n  padding: 1px 20 }", "", `a.css:2:3: padding doesn't support "20"`},
 		{"<p>x</p>", "p { color: var(--no) }", "", "a.css:1:5: --no is not defined"},
 		{"<p>x</p>", "p { --a: var(--a); color: var(--a) }", "", "a.css:1:20: var() refers to itself"},
+		{"<p>x</p>", "p { position: sticky }", "", `a.css:1:5: position doesn't support "sticky"`},
+		{"<p>x</p>", "p { z-index: 1.5 }", "", `a.css:1:5: z-index doesn't support "1.5"`},
 		{"<p>x</p>", "@media print {}", "", "a.css:1:1: @ rules are not supported"},
 		{"<p>x</p>", "p::before {}", "", "a.css:1:2: selector :: is not supported"},
 		{"<p>x</p>", "p { color: red", "", "a.css:1:3: { is never closed"},
@@ -138,6 +140,52 @@ func TestUITodo(t *testing.T) {
 	want := `State(todos: [Todo(id: 2, title: Pick a name, done: true), Todo(id: 3, title: Buy çay, done: true)], draft: half, next_id: 4)` + "\n"
 	if out != want || errOut != "" {
 		t.Fatalf("got  %swant %s%s", out, want, errOut)
+	}
+}
+
+// clicks go to what's painted on top: by z-index, through boxes that only clip
+// their own content, and not where an element is cut off
+func TestUILayers(t *testing.T) {
+	dir := t.TempDir()
+	html := filepath.Join(dir, "a.html")
+	if err := os.WriteFile(html, []byte(`<div class="list" onclick="hit('list')">
+  <div class="row" u-for="i in rows">
+    <div id="row${i}" class="under" onclick="hit('row')"></div>
+    <div u-if="i == 0" class="menu" onclick="hit('menu')"><div id="item" class="item"></div></div>
+  </div>
+</div>
+<div class="scroll"><div id="cut" class="deep" onclick="hit('cut')"></div></div>
+<div id="behind" class="behind" onclick="hit('behind')"></div>
+<div u-if="open"><div id="shade" class="shade" onclick="close"></div><div class="dialog"><button id="ok" onclick="hit('ok')">ok</button></div></div>
+<button id="open" onclick="show">open</button>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	css := filepath.Join(dir, "a.css")
+	if err := os.WriteFile(css, []byte(`body { margin: 0 }
+.list { height: 60px; overflow: hidden } .row { height: 20px } .under { height: 20px }
+.menu { position: absolute; top: 20px; left: 100px; width: 200px; height: 120px; z-index: 1 } .item { height: 100px }
+.scroll { position: relative; height: 40px; overflow: hidden } .deep { position: absolute; top: 30px; width: 40px; height: 40px }
+.behind { height: 20px }
+.shade { position: fixed; inset: 0; z-index: 10 } .dialog { position: fixed; top: 50%; left: 50%; z-index: 11 }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "process" as process
+struct S { rows: array[int], open: bool, log: array[string] }
+fn log(s: S, line: string) -> S { let mut t = s; t.log = arrays.append(t.log, line); t }
+fn show(s: S) -> S { let mut t = s; t.open = true; t }
+fn close(s: S) -> S { let mut t = log(s, "close"); t.open = false; t }
+let win = unui.window("test", 400, 300)
+unui.load_layout(win, process.args()[0])
+unui.load_style(win, process.args()[1])
+println(unui.run(win, S([0, 1, 2], false, []), {"hit": log, "show": show, "close": close}).log)
+`)
+	// row1 is under the menu, the list clips nothing of it. cut's center is
+	// clipped away, what's there instead is behind. the shade covers row0
+	out, errOut := runUI(exe, "click #row0; click #row1; click #item; click #cut; click #open; click #row0; click #open; click #ok", html, css)
+	if want := "[row, menu, menu, behind, close, ok]\n"; out != want || errOut != "" {
+		t.Errorf("got %s%swant %s", out, errOut, want)
 	}
 }
 

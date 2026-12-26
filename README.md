@@ -152,7 +152,7 @@ unui.run(win, State(0), {"add": add})
 While the program runs, saving the HTML or CSS file updates the window and keeps the state. A mistake shows its position (`counter.css:10:3: colr is not supported, did you mean "color"?`) and the old screen stays.
 
 - Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
-- Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow` and `cursor`. Anything else is an error, not silently skipped.
+- Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, `position` (`relative`, `absolute`, `fixed`) with `top`, `right`, `bottom`, `left`, `inset` and `z-index`, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow` and `cursor`. Anything else is an error, not silently skipped.
 - `unui.start(win, work, arg, "loaded")` runs `work(arg)` in the background, the window stays responsive meanwhile. The result goes to the handler named `loaded`, as `ok(value)` or `err(message)`. If `work` returns a result itself, like the `try_` builtins do, it arrives as it is:
 
   ```unda
@@ -165,7 +165,7 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
   Background work shares nothing with the window: it gets copies of its argument and of the variables it uses, and changes to those stay in the background. It can't use the `unui` functions. Closing the window doesn't wait for it.
 - `unui.run` returns the last state once the window closes.
 
-Not there yet: images, grid, positioning, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
+Not there yet: images, grid, `position: sticky`, `z-index` on inline elements, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
 
 ## Memory safety
 

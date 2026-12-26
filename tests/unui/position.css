@@ -1,0 +1,18 @@
+.a { position: absolute }
+.rel { position: relative; height: 100px; margin: 10px; padding: 7px; border: 3px solid }
+.tl { top: 5px; left: 6px; width: 30px; height: 20px }
+.br { right: 0; bottom: -4px; width: 25%; height: 10%; margin: 2px; padding: 3px }
+.fill { inset: 10px 20px 30px 40px; border: 1px solid }
+.pct { top: 50%; left: 50%; width: 10px; height: 10px }
+.center { inset: 0; width: 60px; height: 40px; margin: auto }
+.mid { left: 0; right: 0; max-width: 100px; margin: 0 auto; height: 5px }
+.over { left: 10px; right: 10px; width: 50px; margin-left: auto; height: 4px }
+.pad { padding: 5px; margin-bottom: 8px }
+.block { height: 12px; margin: 6px 0 } .here { width: 20px; height: 20px; margin: 3px }
+.nest { position: relative; margin-left: 50px; padding: 4px } section { padding: 9px; height: 30px }
+.out { right: 0; padding: 5px } .fixed { width: 44px; height: 8px } .in { top: 100%; left: 0; width: 100%; height: 3px }
+.line { font-size: 0; line-height: 0; position: relative } .ib { display: inline-block; width: 60px; height: 20px } .s { width: 9px; height: 9px } span.s { width: auto; height: auto }
+.shift { position: relative; top: 5px; left: 10%; height: 10px; width: 50px } .neg { position: relative; right: 5px; bottom: 3px }
+.only { margin: 10px 0 }
+.fix { position: fixed; right: 10px; bottom: 10px; width: 40px; height: 30px; z-index: 3 } .two { inset: 0 auto auto 0; margin: 4px }
+.loose { position: absolute; bottom: 0; left: 0; width: 100%; height: 6px }

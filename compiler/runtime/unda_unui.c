@@ -437,15 +437,16 @@ typedef enum {
     P_VAR, P_RAW, P_DISPLAY, P_DIRECTION, P_WRAP, P_JUSTIFY, P_ALIGN, P_SELF, P_ROWGAP, P_COLGAP, P_GROW, P_SHRINK, P_BASIS,
     P_WIDTH, P_HEIGHT, P_MINW, P_MINH, P_MAXW, P_MAXH, P_MARGIN, P_MARGIN_END = P_MARGIN + 3, P_PADDING, P_PADDING_END = P_PADDING + 3,
     P_BWIDTH, P_BWIDTH_END = P_BWIDTH + 3, P_BSTYLE, P_BSTYLE_END = P_BSTYLE + 3, P_BCOLOR, P_BCOLOR_END = P_BCOLOR + 3,
-    P_RADIUS, P_BG, P_COLOR, P_SIZE, P_WEIGHT, P_FAMILY, P_LINE, P_TALIGN, P_DECOR, P_OX, P_OY, P_SIZING, P_CURSOR, P_LIST
+    P_RADIUS, P_BG, P_COLOR, P_SIZE, P_WEIGHT, P_FAMILY, P_LINE, P_TALIGN, P_DECOR, P_OX, P_OY, P_SIZING, P_CURSOR, P_LIST,
+    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX
 } UiProp;
 
 typedef enum { K_BLOCK, K_FLEX, K_INLINE, K_INLINE_BLOCK, K_LIST_ITEM, K_NONE, K_ROW, K_COLUMN, K_NOWRAP, K_WRAP, K_START, K_END,
     K_CENTER, K_BETWEEN, K_AROUND, K_EVENLY, K_STRETCH, K_BASELINE, K_AUTO, K_SOLID, K_LEFT, K_RIGHT, K_UNDERLINE, K_THROUGH,
-    K_VISIBLE, K_HIDDEN, K_SCROLL, K_CONTENT, K_BORDER, K_DEFAULT, K_POINTER, K_TEXT, K_DISC, K_INHERIT } UiKw;
+    K_VISIBLE, K_HIDDEN, K_SCROLL, K_CONTENT, K_BORDER, K_DEFAULT, K_POINTER, K_TEXT, K_DISC, K_STATIC, K_RELATIVE, K_ABSOLUTE, K_FIXED, K_INHERIT } UiKw;
 static const char *const ui_keywords[] = {"block", "flex", "inline", "inline-block", "list-item", "none", "row", "column", "nowrap", "wrap",
     "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "stretch", "baseline", "auto", "solid", "left", "right",
-    "underline", "line-through", "visible", "hidden", "scroll", "content-box", "border-box", "default", "pointer", "text", "disc", "inherit"};
+    "underline", "line-through", "visible", "hidden", "scroll", "content-box", "border-box", "default", "pointer", "text", "disc", "static", "relative", "absolute", "fixed", "inherit"};
 
 #define KW(k) (1ull << (k))
 #define UI_LEN 1      /* px, em, rem, vw, vh, 0 */
@@ -478,11 +479,15 @@ static const UiPropDef ui_props[] = {
     {"overflow-x", P_OX, 0, UI_OVERFLOWS}, {"overflow-y", P_OY, 0, UI_OVERFLOWS},
     {"box-sizing", P_SIZING, 0, KW(K_CONTENT) | KW(K_BORDER)}, {"cursor", P_CURSOR, 0, KW(K_AUTO) | KW(K_DEFAULT) | KW(K_POINTER) | KW(K_TEXT)},
     {"list-style-type", P_LIST, 0, KW(K_NONE) | KW(K_DISC)},
+    {"position", P_POSITION, 0, KW(K_STATIC) | KW(K_RELATIVE) | KW(K_ABSOLUTE) | KW(K_FIXED)},
+    {"top", P_INSET, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"right", P_INSET + 1, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
+    {"bottom", P_INSET + 2, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"left", P_INSET + 3, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
+    {"z-index", P_ZINDEX, UI_NUM | UI_NEG, KW(K_AUTO)},
     /* shorthands, see ui_declare */
     {"margin", P_RAW, 0, 0}, {"padding", P_RAW, 0, 0}, {"border", P_RAW, 0, 0}, {"border-width", P_RAW, 0, 0}, {"border-style", P_RAW, 0, 0},
     {"border-color", P_RAW, 0, 0}, {"border-top", P_RAW, 0, 0}, {"border-right", P_RAW, 0, 0}, {"border-bottom", P_RAW, 0, 0},
     {"border-left", P_RAW, 0, 0}, {"background", P_RAW, 0, 0}, {"flex", P_RAW, 0, 0}, {"gap", P_RAW, 0, 0}, {"overflow", P_RAW, 0, 0},
-    {"list-style", P_RAW, 0, 0}, {NULL, P_RAW, 0, 0}};
+    {"list-style", P_RAW, 0, 0}, {"inset", P_RAW, 0, 0}, {NULL, P_RAW, 0, 0}};
 
 /* prop P_RAW keeps name and text until var() can be filled in, P_VAR is --name */
 typedef struct UiDecl {
@@ -586,7 +591,7 @@ static bool ui_value(const UiPropDef *d, const char *s, UiDecl *out) {
     if (d->prop == P_WEIGHT && (!strcmp(s, "normal") || !strcmp(s, "bold"))) { out->len = (UiLen){L_NUM, *s == 'b' ? 700 : 400}; return true; }
     if (d->prop == P_LINE && !strcmp(s, "normal")) { out->len = (UiLen){L_AUTO, 0}; return true; }
     if (d->kinds & UI_FAM) { out->text = s; return true; }
-    return ui_length(s, d->kinds, &out->len);
+    return ui_length(s, d->kinds, &out->len) && (d->prop != P_ZINDEX || out->len.v == floorf(out->len.v));
 }
 
 static void ui_put(UiDecls *o, const char *name, const char *value) {
@@ -631,10 +636,11 @@ static void ui_declare(UiDecls *o, const char *name, const char *value) {
     }
     char full[64];
     const char *dash = strchr(name, '-');
-    bool four = !strcmp(name, "margin") || !strcmp(name, "padding") || !strcmp(name, "border-width") || !strcmp(name, "border-style") || !strcmp(name, "border-color");
+    bool inset = !strcmp(name, "inset"), four = inset || !strcmp(name, "margin") || !strcmp(name, "padding") || !strcmp(name, "border-width") || !strcmp(name, "border-style") || !strcmp(name, "border-color");
     if (four && n >= 1 && n <= 4) {
         for (int i = 0; i < 4; i++) {
-            snprintf(full, sizeof full, "%.*s-%s%s", (int)strcspn(name, "-"), name, sides[i], dash ? dash : "");
+            if (inset) snprintf(full, sizeof full, "%s", sides[i]);
+            else snprintf(full, sizeof full, "%.*s-%s%s", (int)strcspn(name, "-"), name, sides[i], dash ? dash : "");
             ui_put(o, full, v[n == 1 ? 0 : n == 2 ? i % 2 : n == 3 ? (i == 3 ? 1 : i) : i]);
         }
     } else if (!strncmp(name, "border", 6) && n <= 3 && !four) {
@@ -832,7 +838,9 @@ typedef struct {
     const char *family;
     UiLen line; /* L_AUTO normal, L_NUM times the font size, L_PX */
     /* not inherited */
-    int display, dir, wrap, justify, align, self, ox, oy, sizing;
+    int display, dir, wrap, justify, align, self, ox, oy, sizing, pos, z;
+    bool z_set;
+    UiLen inset[4];
     float rowgap, colgap, grow, shrink;
     UiLen basis, w, h, minw, minh, maxw, maxh, margin[4], pad[4], radius;
     float bw[4];
@@ -842,7 +850,7 @@ typedef struct {
 } UiStyle;
 
 typedef struct UiEl UiEl;
-typedef enum { I_WORD, I_ATOM, I_OPEN, I_CLOSE, I_BREAK } UiItemKind;
+typedef enum { I_WORD, I_ATOM, I_OPEN, I_CLOSE, I_BREAK, I_OUT } UiItemKind; /* I_OUT: a mark where an absolute box would be */
 /* a piece of a line. brk: a line may end before it, space: the gap there */
 typedef struct { UiItemKind kind; UiEl *el; const char *s; int n; float w, space; bool brk; float x, y; } UiItem;
 typedef struct { UiEl *el; float x, y, w, h; } UiFrag;
@@ -866,6 +874,10 @@ struct UiEl {
     UiItem *items;
     int nitems, nfrags;
     UiFrag *frags;
+    /* for absolute boxes: where they'd be in the flow, relative to the box
+     * they'd be in. at is that box's part (0 start, 0.5 center, 1 end) */
+    struct { float x, y, w, h, atx, aty; } flow;
+    bool inline_flow; /* was inline before position: absolute made it a block */
     float in[4]; /* the arguments of the last layout, to skip repeats */
     bool laid;
 };
@@ -896,6 +908,7 @@ typedef struct {
     float mx, my;
     UiKeep *keep;
     char *error;
+    bool lifted; /* some element is painted out of order, see ui_lift */
     int running; /* background jobs whose result isn't in yet */
     bool dirty, quit, moved;
     int cursor;
@@ -1249,6 +1262,8 @@ static void ui_inherit(UiStyle *st, const UiStyle *parent) {
     /* border widths start at 3px in CSS but count as 0 until there's a style */
     for (int i = 0; i < 4; i++) { st->bstyle[i] = K_NONE; st->margin[i].unit = st->pad[i].unit = L_PX; }
     st->radius.unit = L_PX;
+    st->pos = K_STATIC;
+    for (int i = 0; i < 4; i++) st->inset[i].unit = L_AUTO;
 }
 
 static UiLen ui_abs(UiLen l, float em) {
@@ -1270,7 +1285,10 @@ static void ui_apply(UiStyle *st, const UiStyle *parent, const UiDecl *d) {
     if (p >= P_BWIDTH && p <= P_BWIDTH_END) { st->bw[p - P_BWIDTH] = l.v; return; }
     if (p >= P_BSTYLE && p <= P_BSTYLE_END) { st->bstyle[p - P_BSTYLE] = d->kw; return; }
     if (p >= P_BCOLOR && p <= P_BCOLOR_END) { st->bcolor[p - P_BCOLOR] = d->color; st->bcolor_set[p - P_BCOLOR] = true; return; }
+    if (p >= P_INSET && p <= P_INSET_END) { st->inset[p - P_INSET] = l; return; }
     switch (d->prop) {
+    case P_POSITION: st->pos = d->kw; break;
+    case P_ZINDEX: st->z = (int)l.v; st->z_set = d->kw != K_AUTO; break;
     case P_DISPLAY: st->display = d->kw; break;
     case P_DIRECTION: st->dir = d->kw; break;
     case P_WRAP: st->wrap = d->kw; break;
@@ -1393,6 +1411,11 @@ static void ui_style(UiEl *e) {
         if (st->bstyle[i] == K_NONE) st->bw[i] = 0;
         if (!st->bcolor_set[i]) st->bcolor[i] = st->color;
     }
+    if ((st->pos == K_ABSOLUTE || st->pos == K_FIXED) && (st->display == K_INLINE || st->display == K_INLINE_BLOCK)) {
+        e->inline_flow = true;
+        st->display = K_BLOCK;
+    }
+    if (st->pos != K_STATIC || st->z_set) ui->lifted = true;
     if (st->ox != K_VISIBLE && st->oy == K_VISIBLE) st->oy = K_AUTO;
     if (st->oy != K_VISIBLE && st->ox == K_VISIBLE) st->ox = K_AUTO;
     for (UiEl *c = e->first; c; c = c->next) ui_style(c);
@@ -1402,6 +1425,8 @@ static void ui_style(UiEl *e) {
 
 static bool ui_is(const UiEl *e, const char *tag) { return e->tag && !strcmp(e->tag, tag); }
 static bool ui_inline_level(const UiEl *e) { return e->st.display == K_INLINE || e->st.display == K_INLINE_BLOCK; }
+static bool ui_out(const UiEl *e) { return e->st.pos == K_ABSOLUTE || e->st.pos == K_FIXED; }
+static bool ui_flows(const UiEl *e) { return e->st.display != K_NONE && !ui_out(e); }
 static bool ui_blank(const UiEl *e) { return !e->tag && e->text && !e->text[strspn(e->text, " \t\r\n\f")]; }
 
 /* moves runs of inline children into anonymous blocks where blocks or flex items need them */
@@ -1409,13 +1434,13 @@ static void ui_fixup(UiEl *e) {
     bool flex = e->st.display == K_FLEX, blocks = flex;
     for (UiEl *c = e->first; c; c = c->next) {
         if (c->tag && c->st.display != K_NONE) ui_fixup(c);
-        if (c->st.display != K_NONE && !ui_inline_level(c)) blocks = true;
+        if (ui_flows(c) && !ui_inline_level(c)) blocks = true;
     }
     if (e->st.display == K_INLINE && blocks) e->st.display = K_INLINE_BLOCK;
     if (!blocks) { e->lines = true; return; }
     for (UiEl *c = e->first, *next; c; c = next) {
         next = c->next;
-        if (c->st.display == K_NONE) continue;
+        if (!ui_flows(c)) continue;
         if (flex && c->tag) {
             if (c->st.display == K_INLINE || c->st.display == K_INLINE_BLOCK) c->st.display = K_BLOCK;
             continue;
@@ -1423,9 +1448,9 @@ static void ui_fixup(UiEl *e) {
         if (!ui_inline_level(c)) continue;
         UiEl *stop = c;
         bool blank = true;
-        while (stop && ui_inline_level(stop) && !(flex && stop->tag)) { blank &= ui_blank(stop); stop = stop->next; }
+        while (stop && (ui_inline_level(stop) || ui_out(stop)) && !(flex && stop->tag)) { blank &= ui_out(stop) || ui_blank(stop); stop = stop->next; }
         if (blank) {
-            for (; c != stop; c = c->next) c->st.display = K_NONE;
+            for (; c != stop; c = c->next) if (!ui_out(c)) c->st.display = K_NONE;
             next = stop;
             continue;
         }
@@ -1487,7 +1512,7 @@ static UiItem *ui_item(UiItems *o, UiItemKind kind, UiEl *el) {
     }
     UiItem *it = &o->v[o->n++];
     *it = (UiItem){.kind = kind, .el = el};
-    if (kind != I_CLOSE && kind != I_BREAK && (o->space || o->brk || kind == I_ATOM)) {
+    if (kind != I_CLOSE && kind != I_BREAK && kind != I_OUT && (o->space || o->brk || kind == I_ATOM)) {
         it->brk = true;
         it->space = o->space ? o->width : 0;
         o->space = o->brk = false;
@@ -1498,7 +1523,14 @@ static UiItem *ui_item(UiItems *o, UiItemKind kind, UiEl *el) {
 static void ui_gather(UiItems *o, UiEl *e) {
     for (UiEl *c = e->first; c; c = c->next) {
         if (c->st.display == K_NONE) continue;
-        if (!c->tag) {
+        if (ui_out(c)) {
+            /* takes no room, so it keeps the space before the next word pending */
+            bool space = o->space, brk = o->brk;
+            o->space = o->brk = false;
+            ui_item(o, I_OUT, c);
+            o->space = space;
+            o->brk = brk;
+        } else if (!c->tag) {
             for (const char *s = c->text; *s;) {
                 if (ui_space(*s)) {
                     if (!o->space) { o->space = true; o->width = ui_width(&c->st, " ", 1); }
@@ -1552,6 +1584,7 @@ static void ui_intrinsic(UiEl *e) {
         for (int i = 0; i < e->nitems; i++) {
             UiItem *it = &e->items[i];
             float w = it->w, m = w;
+            if (it->kind == I_OUT) continue;
             if (it->kind == I_BREAK) { hi = fmaxf(hi, line); line = part = 0; continue; }
             if (it->kind == I_ATOM) { float mar = it->el->mar[1] + it->el->mar[3]; w = it->el->imax + mar; m = it->el->imin + mar; }
             line += (line > 0 ? it->space : 0) + w;
@@ -1563,7 +1596,7 @@ static void ui_intrinsic(UiEl *e) {
         bool row = e->st.display == K_FLEX && e->st.dir == K_ROW;
         int n = 0;
         for (UiEl *c = e->first; c; c = c->next) {
-            if (c->st.display == K_NONE) continue;
+            if (!ui_flows(c)) continue;
             ui_intrinsic(c);
             float mar = c->mar[1] + c->mar[3];
             float gap = n++ ? e->st.colgap : 0;
@@ -1620,19 +1653,21 @@ static float ui_lines(UiEl *e, float cw) {
     if (opens) e->frags = ui_new(&ui->frame_mem, (size_t)(opens * (e->nitems + 1)) * sizeof(UiFrag));
     for (int i = 0; i < e->nitems;) {
         /* take whole unbreakable pieces while they fit */
-        int start = i;
+        int start = i, real = i;
+        while (real < e->nitems && e->items[real].kind == I_OUT) real++;
         float w = 0;
         bool forced = false;
         while (i < e->nitems) {
             if (e->items[i].kind == I_BREAK) { forced = true; i++; break; }
             int end = i + 1;
-            float piece = (i > start ? e->items[i].space : 0) + e->items[i].w;
+            float piece = (i > real ? e->items[i].space : 0) + e->items[i].w;
             while (end < e->nitems && !e->items[end].brk && e->items[end].kind != I_BREAK) piece += e->items[end++].w;
-            if (i > start && w + piece > cw + 0.01f) break;
+            if (i > real && w + piece > cw + 0.01f) break;
             w += piece;
             i = end;
         }
         float above = above0, below = below0;
+        if (real >= i) above = below = 0; /* nothing in the flow, so no line */
         for (int k = start; k < i; k++) {
             UiItem *it = &e->items[k];
             float a, b;
@@ -1647,7 +1682,13 @@ static float ui_lines(UiEl *e, float cw) {
         for (int k = start; k < i; k++) {
             UiItem *it = &e->items[k];
             if (it->kind == I_BREAK) continue;
-            if (k > start) x += it->space;
+            if (it->kind == I_OUT) {
+                memset(&it->el->flow, 0, sizeof it->el->flow);
+                it->el->flow.x = it->el->inline_flow ? x : left;
+                it->el->flow.y = it->el->inline_flow || k < real ? y : y + above + below;
+                continue;
+            }
+            if (k > real) x += it->space;
             it->x = x;
             it->y = base;
             if (it->kind == I_ATOM) {
@@ -1658,7 +1699,7 @@ static float ui_lines(UiEl *e, float cw) {
             if (it->kind == I_CLOSE && depth) { depth--; ui_frag(e, open[depth], from[depth], x - it->el->mar[1], base); }
         }
         for (int k = 0; k < depth; k++) ui_frag(e, open[k], from[k], x, base);
-        e->base = base;
+        if (real < i) e->base = base;
         y += above + below;
         if (forced && i == e->nitems) break;
     }
@@ -1675,6 +1716,12 @@ static float ui_blocks(UiEl *e, float cw, float ch, bool inside, bool fixed) {
     UiMargin pending = {0, 0};
     for (UiEl *c = e->first; c; c = c->next) {
         if (c->st.display == K_NONE) continue;
+        if (ui_out(c)) {
+            memset(&c->flow, 0, sizeof c->flow);
+            c->flow.x = left;
+            c->flow.y = y + (empty && open_top ? 0 : pending.pos + pending.neg);
+            continue;
+        }
         ui_layout(c, cw, ch, -1, -1);
         c->x = left + c->mar[3];
         float rest = cw - c->w - c->mar[1] - c->mar[3];
@@ -1749,11 +1796,11 @@ static float ui_flex(UiEl *e, float cw, float ch) {
     float x0 = e->pad[3] + e->st.bw[3], y0 = e->pad[0] + e->st.bw[0];
     float gap = row ? e->st.colgap : e->st.rowgap, crossgap = row ? e->st.rowgap : e->st.colgap, space = row ? cw : ch;
     int count = 0;
-    for (UiEl *c = e->first; c; c = c->next) count += c->st.display != K_NONE;
+    for (UiEl *c = e->first; c; c = c->next) count += ui_flows(c);
     UiFlexItem *items = ui_new(&ui->frame_mem, (size_t)(count + 1) * sizeof *items);
     int n = 0;
     for (UiEl *c = e->first; c; c = c->next) {
-        if (c->st.display == K_NONE) continue;
+        if (!ui_flows(c)) continue;
         UiFlexItem *it = &items[n++];
         it->el = c;
         ui_intrinsic(c);
@@ -1897,15 +1944,162 @@ static void ui_layout(UiEl *e, float cbw, float cbh, float fw, float fh) {
     e->h = h >= 0 ? h : ui_clamp(e, content + ui_vedge(e), cbh, true);
     e->sh = content + e->pad[0] + e->pad[2];
     if (h < 0 && e->h > content + ui_vedge(e) + 0.01f && e->st.display == K_FLEX) { ui_layout(e, cbw, cbh, w, e->h); return; }
+    if (e->st.display == K_FLEX) for (UiEl *c = e->first; c; c = c->next) {
+        /* an absolute child sits where it would as the only item */
+        if (!ui_out(c)) continue;
+        int j = e->st.justify, a = ui_align_of(e, c);
+        float main = j == K_END ? 1 : j == K_CENTER || j == K_AROUND || j == K_EVENLY ? 0.5f : 0, cross = a == K_END ? 1 : a == K_CENTER ? 0.5f : 0;
+        bool row = e->st.dir == K_ROW;
+        c->flow.x = e->pad[3] + e->st.bw[3];
+        c->flow.y = e->pad[0] + e->st.bw[0];
+        c->flow.w = cw;
+        c->flow.h = e->h - ui_vedge(e);
+        c->flow.atx = row ? main : cross;
+        c->flow.aty = row ? cross : main;
+    }
     if (ui_is(e, "button") && e->h > content + ui_vedge(e)) {
         /* a button centers its content */
         float dy = (e->h - content - ui_vedge(e)) / 2;
-        for (int i = 0; i < e->nitems; i++) { e->items[i].y += dy; if (e->items[i].kind == I_ATOM) e->items[i].el->y += dy; }
+        for (int i = 0; i < e->nitems; i++) { e->items[i].y += dy; if (e->items[i].kind == I_ATOM) e->items[i].el->y += dy; if (e->items[i].kind == I_OUT) e->items[i].el->flow.y += dy; }
         for (int i = 0; i < e->nfrags; i++) e->frags[i].y += dy;
-        if (!e->lines) for (UiEl *c = e->first; c; c = c->next) c->y += dy;
+        if (!e->lines) for (UiEl *c = e->first; c; c = c->next) { c->y += dy; c->flow.y += dy; }
         if (e->base >= 0) e->base += dy;
     }
     if (block && e->h == 0 && fh < 0 && e->st.oy == K_VISIBLE && e->st.display != K_INLINE_BLOCK) e->through = true;
+}
+
+/* positioning, runs over the finished layout */
+
+/* the element an absolute box is relative to, NULL for the window */
+static UiEl *ui_container(const UiEl *e) {
+    if (e->st.pos == K_FIXED) return NULL;
+    for (UiEl *p = e->parent; p; p = p->parent) if (p->tag && p->st.pos != K_STATIC) return p;
+    return NULL;
+}
+
+/* the box e's x and y are relative to, NULL for the window */
+static UiEl *ui_box(const UiEl *e) {
+    if (ui_out(e)) return ui_container(e);
+    UiEl *p = e->parent;
+    while (p && p->st.display == K_INLINE) p = p->parent;
+    return p;
+}
+
+/* where e is in the page, before scrolling */
+static void ui_origin(const UiEl *e, float *x, float *y) {
+    for (*x = *y = 0; e; e = ui_box(e)) { *x += e->x; *y += e->y; }
+}
+
+/* makes what scrolls around e reach down to its end */
+static void ui_reach(const UiEl *e) {
+    float x, y, bx, by;
+    if (e->st.pos == K_FIXED) return;
+    ui_origin(e, &x, &y);
+    for (UiEl *b = ui_box(e); b; b = ui_box(b)) {
+        if (b->st.pos == K_FIXED) return;
+        if (!b->parent || b->st.oy == K_VISIBLE) continue;
+        ui_origin(b, &bx, &by);
+        b->sh = fmaxf(b->sh, y + e->h - by - b->st.bw[0]);
+        return;
+    }
+    ui->root->sh = fmaxf(ui->root->sh, y + e->h);
+}
+
+/* one axis of CSS 2.1 10.3.7 and 10.6.4. from and to are the insets (NAN when
+ * auto), size the border box. returns the border box's start */
+static float ui_inset(float from, float to, float avail, float size, float *m0, float *m1, bool auto0, bool auto1, float flow, float room, float at) {
+    if (!isnan(from) && !isnan(to)) {
+        float rest = avail - from - to - size - *m0 - *m1;
+        if (auto0 && auto1) { *m0 = rest > 0 ? rest / 2 : 0; *m1 = rest - *m0; }
+        else if (auto0) *m0 = rest;
+        else if (auto1) *m1 = rest;
+    }
+    if (!isnan(from)) return from + *m0;
+    if (!isnan(to)) return avail - to - *m1 - size;
+    return flow + (room - size - *m0 - *m1) * at + *m0;
+}
+
+static void ui_position_out(UiEl *e) {
+    UiEl *cb = ui_container(e);
+    float w = ui->vw, h = ui->vh, cx = 0, cy = 0, left = 0, top = 0, fx, fy;
+    if (cb) {
+        ui_origin(cb, &cx, &cy);
+        left = cb->st.bw[3];
+        top = cb->st.bw[0];
+        w = cb->w - left - cb->st.bw[1];
+        h = cb->h - top - cb->st.bw[2];
+    }
+    UiEl *flow = e->parent;
+    while (flow && flow->st.display == K_INLINE) flow = flow->parent;
+    ui_origin(flow, &fx, &fy);
+    fx += e->flow.x - cx - left;
+    fy += e->flow.y - cy - top;
+
+    ui_edges(e, w);
+    float in[4];
+    for (int i = 0; i < 4; i++) in[i] = ui_px(e->st.inset[i], i % 2 ? w : h, NAN);
+    const UiLen *mar = e->st.margin;
+    float width = ui_size(e, e->st.w, w, false), mx = e->mar[1] + e->mar[3];
+    if (width < 0) {
+        float start = fx + e->flow.w * e->flow.atx, avail = w - mx;
+        if (!isnan(in[1]) && !isnan(in[3])) width = avail - in[1] - in[3];
+        if (!isnan(in[3])) avail -= in[3];
+        else if (!isnan(in[1])) avail -= in[1];
+        else avail = (e->flow.atx == 0 ? w - start : e->flow.atx == 1 ? start : 2 * fminf(start, w - start)) - mx;
+        if (width < 0) width = ui_fit(e, avail);
+        ui_edges(e, w);
+    }
+    width = ui_clamp(e, width, w, false);
+    float height = -1;
+    if (ui_size(e, e->st.h, h, true) < 0 && !isnan(in[0]) && !isnan(in[2]))
+        height = ui_clamp(e, h - in[0] - in[2] - e->mar[0] - e->mar[2], h, true);
+    e->laid = false;
+    ui_layout(e, w, h, width, height);
+    e->x = left + ui_inset(in[3], in[1], w, e->w, &e->mar[3], &e->mar[1], mar[3].unit == L_AUTO, mar[1].unit == L_AUTO, fx, e->flow.w, e->flow.atx);
+    e->y = top + ui_inset(in[0], in[2], h, e->h, &e->mar[0], &e->mar[2], mar[0].unit == L_AUTO, mar[2].unit == L_AUTO, fy, e->flow.h, e->flow.aty);
+    ui_reach(e);
+}
+
+static void ui_shift_inline(UiEl *e, float dx, float dy) {
+    if (!e->tag || e->st.display != K_INLINE) return;
+    e->x += dx;
+    e->y += dy;
+    for (UiEl *c = e->first; c; c = c->next) ui_shift_inline(c, dx, dy);
+}
+
+static void ui_position_relative(UiEl *e) {
+    UiEl *box = ui_box(e);
+    if (!box) return;
+    float w = box->w - ui_hedge(box), h = box->st.h.unit == L_AUTO ? -1 : box->h - ui_vedge(box), in[4];
+    for (int i = 0; i < 4; i++) in[i] = ui_px(e->st.inset[i], i % 2 ? w : h, NAN);
+    float dx = !isnan(in[3]) ? in[3] : !isnan(in[1]) ? -in[1] : 0, dy = !isnan(in[0]) ? in[0] : !isnan(in[2]) ? -in[2] : 0;
+    if (dx == 0 && dy == 0) return;
+    if (e->st.display != K_INLINE) { e->x += dx; e->y += dy; ui_reach(e); return; }
+    /* an inline element is spread over the pieces of its box's lines */
+    ui_shift_inline(e, dx, dy);
+    bool inside = false;
+    for (int i = 0; i < box->nitems; i++) {
+        UiItem *it = &box->items[i];
+        if (it->kind == I_OPEN && it->el == e) inside = true;
+        if (!inside) continue;
+        it->x += dx;
+        it->y += dy;
+        if (it->kind == I_ATOM) { it->el->x += dx; it->el->y += dy; }
+        if (it->kind == I_OUT) { it->el->flow.x += dx; it->el->flow.y += dy; }
+        if (it->kind == I_CLOSE && it->el == e) break;
+    }
+    for (int i = 0; i < box->nfrags; i++) {
+        const UiEl *p = box->frags[i].el;
+        while (p != box && p != e) p = p->parent;
+        if (p == e) { box->frags[i].x += dx; box->frags[i].y += dy; }
+    }
+}
+
+static void ui_position(UiEl *e) {
+    if (e->st.display == K_NONE) return;
+    if (ui_out(e)) ui_position_out(e);
+    else if (e->st.pos == K_RELATIVE) ui_position_relative(e);
+    for (UiEl *c = e->first; c; c = c->next) ui_position(c);
 }
 
 /* painting */
@@ -1922,7 +2116,7 @@ static UiKeep *ui_keep(uint64_t key, bool make) {
 
 static bool ui_scrolls(const UiEl *e) { return e->st.oy == K_AUTO || e->st.oy == K_SCROLL || !e->parent; }
 static float ui_max_scroll(const UiEl *e) {
-    if (!e->parent) return fmaxf(0, e->h - ui->vh);
+    if (!e->parent) return fmaxf(0, fmaxf(e->h, e->sh) - ui->vh);
     return fmaxf(0, e->sh - (e->h - e->st.bw[0] - e->st.bw[2]));
 }
 static float ui_scroll(const UiEl *e) {
@@ -1931,17 +2125,82 @@ static float ui_scroll(const UiEl *e) {
     return k ? fminf(k->scroll, ui_max_scroll(e)) : 0;
 }
 
+static void ui_place(UiEl *e, float ox, float oy);
+
+static void ui_place_child(UiEl *c, float ox, float oy) {
+    if (ui_out(c)) {
+        const UiEl *cb = ui_container(c);
+        ox = cb ? cb->ax : 0;
+        oy = cb ? cb->ay - ui_scroll(cb) : c->st.pos == K_FIXED ? 0 : -ui_scroll(ui->root);
+    }
+    ui_place(c, ox, oy);
+}
+
 /* turns relative positions into window positions */
 static void ui_place(UiEl *e, float ox, float oy) {
     e->ax = ox + e->x;
     e->ay = oy + e->y;
     oy = e->ay - ui_scroll(e);
     if (e->lines) {
-        for (int i = 0; i < e->nitems; i++) if (e->items[i].kind == I_ATOM) ui_place(e->items[i].el, e->ax, oy);
         for (int i = 0; i < e->nfrags; i++) { UiEl *c = e->frags[i].el; c->ax = e->ax + c->x; c->ay = oy + c->y; }
+        for (int i = 0; i < e->nitems; i++) if (e->items[i].kind == I_ATOM || e->items[i].kind == I_OUT) ui_place_child(e->items[i].el, e->ax, oy);
         return;
     }
-    for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE) ui_place(c, e->ax, oy);
+    for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE) ui_place_child(c, e->ax, oy);
+}
+
+/*
+ * paint order. positioned elements and flex items with a z-index are lifted
+ * out of the flow and painted by z-index with the stacking context they're in.
+ * shortcut: positioned inline elements stay in the flow, z-index does nothing there
+ */
+static bool ui_lifts(const UiEl *e) {
+    return e->tag && e->st.display != K_INLINE && (e->st.pos != K_STATIC || (e->st.z_set && e->parent && e->parent->st.display == K_FLEX));
+}
+static bool ui_context(const UiEl *e) { return !e->parent || (ui_lifts(e) && (e->st.z_set || e->st.pos == K_FIXED)); }
+
+typedef struct { UiEl **v; int n, cap; } UiLayers; /* sorted by z-index, then document order */
+
+static void ui_lift(const UiEl *e, UiLayers *l) {
+    for (UiEl *c = e->first; c; c = c->next) {
+        if (c->st.display == K_NONE) continue;
+        if (ui_lifts(c)) {
+            if (l->n == l->cap) {
+                l->cap = l->cap ? l->cap * 2 : 16;
+                l->v = u_xrealloc(l->v, (size_t)l->cap * sizeof *l->v);
+            }
+            int at = l->n++;
+            for (; at > 0 && l->v[at - 1]->st.z > c->st.z; at--) l->v[at] = l->v[at - 1];
+            l->v[at] = c;
+        }
+        if (!ui_context(c)) ui_lift(c, l);
+    }
+}
+
+static UiLayers ui_layers(const UiEl *e) {
+    UiLayers l = {0};
+    if (ui->lifted && ui_context(e)) ui_lift(e, &l);
+    return l;
+}
+
+/* the inside of a box that clips, in device pixels */
+static SDL_Rect ui_inside(const UiEl *e) {
+    float s = ui->scale;
+    return (SDL_Rect){(int)roundf((e->ax + e->st.bw[3]) * s), (int)roundf((e->ay + e->st.bw[0]) * s),
+        (int)roundf((e->w - e->st.bw[1] - e->st.bw[3]) * s), (int)roundf((e->h - e->st.bw[0] - e->st.bw[2]) * s)};
+}
+
+/* what's visible of a lifted element. only boxes it's positioned in clip it,
+ * so a menu can leave the list it was written in */
+static SDL_Rect ui_visible(const UiEl *e) {
+    SDL_Rect r = {0, 0, (int)(ui->vw * ui->scale), (int)(ui->vh * ui->scale)};
+    for (const UiEl *b = ui_box(e); b; b = ui_box(b)) {
+        if (!b->parent || b->st.oy == K_VISIBLE || b->st.display == K_INLINE) continue;
+        SDL_Rect in = ui_inside(b), both;
+        if (!SDL_GetRectIntersection(&r, &in, &both)) return (SDL_Rect){0};
+        r = both;
+    }
+    return r;
 }
 
 static void ui_flush(void) {
@@ -2055,18 +2314,32 @@ static void ui_clip(const SDL_Rect *r) {
     SDL_SetRenderClipRect(ui->ren, r);
 }
 
-static void ui_paint(UiEl *e, SDL_Rect clip) {
+static void ui_paint(UiEl *e, SDL_Rect clip);
+
+static void ui_paint_layers(const UiLayers *l, bool below, SDL_Rect clip) {
+    for (int i = 0; i < l->n; i++) {
+        if ((l->v[i]->st.z < 0) != below) continue;
+        SDL_Rect r = ui_visible(l->v[i]);
+        if (r.w <= 0 || r.h <= 0) continue;
+        ui_clip(&r);
+        ui_paint(l->v[i], r);
+        ui_clip(&clip);
+    }
+}
+
+/* e and what's in its flow, on top of the layers with a negative z-index */
+static void ui_paint_flow(UiEl *e, SDL_Rect clip, const UiLayers *layers) {
     float s = ui->scale;
     if (e->parent && e->st.oy != K_VISIBLE && (e->ay * s > (float)(clip.y + clip.h) || (e->ay + e->h) * s < (float)clip.y)) return;
     if (e->parent) ui_draw_box(&e->st, e->ax, e->ay, e->w, e->h);
     bool clipped = e->parent && e->st.oy != K_VISIBLE;
     SDL_Rect outer = clip;
     if (clipped) {
-        SDL_Rect r = {(int)roundf((e->ax + e->st.bw[3]) * s), (int)roundf((e->ay + e->st.bw[0]) * s),
-            (int)roundf((e->w - e->st.bw[1] - e->st.bw[3]) * s), (int)roundf((e->h - e->st.bw[0] - e->st.bw[2]) * s)};
+        SDL_Rect r = ui_inside(e);
         if (!SDL_GetRectIntersection(&r, &outer, &clip)) return;
         ui_clip(&clip);
     }
+    ui_paint_layers(layers, true, clip);
     float oy = e->ay - ui_scroll(e), lo = (float)clip.y / s, hi = (float)(clip.y + clip.h) / s;
     if (e->st.display == K_LIST_ITEM && e->st.list == K_DISC) {
         float d = roundf(e->st.size * 0.35f), base = e->base >= 0 ? e->base : e->st.size;
@@ -2100,14 +2373,14 @@ static void ui_paint(UiEl *e, SDL_Rect clip) {
         }
         for (int i = 0; i < e->nitems; i++) {
             UiItem *it = &e->items[i];
-            if (it->kind == I_ATOM) ui_paint(it->el, clip);
+            if (it->kind == I_ATOM) { if (!ui_lifts(it->el)) ui_paint(it->el, clip); }
             else if (it->kind == I_WORD && oy + it->y + it->el->st.size >= lo && oy + it->y - it->el->st.size * 2 <= hi) {
                 /* a decoration runs through the space to the next word */
                 bool on = i + 1 < e->nitems && e->items[i + 1].el == it->el && e->items[i + 1].y == it->y;
                 ui_draw_text(&it->el->st, it->s, it->n, e->ax + it->x, oy + it->y, on ? e->items[i + 1].x - it->x : it->w);
             }
         }
-    } else for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE) ui_paint(c, clip);
+    } else for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE && !ui_lifts(c)) ui_paint(c, clip);
     float most = ui_scrolls(e) ? ui_max_scroll(e) : 0;
     if (most > 0) {
         float view = e->parent ? e->h : ui->vh, top = e->parent ? e->ay : 0, right = e->parent ? e->ax + e->w : ui->vw;
@@ -2117,14 +2390,34 @@ static void ui_paint(UiEl *e, SDL_Rect clip) {
     if (clipped) ui_clip(outer.w ? &outer : NULL);
 }
 
-/* the deepest element at a window position */
-static UiEl *ui_hit(UiEl *e, float x, float y) {
+static void ui_paint(UiEl *e, SDL_Rect clip) {
+    UiLayers l = ui_layers(e);
+    ui_paint_flow(e, clip, &l);
+    ui_paint_layers(&l, false, clip);
+    free(l.v);
+}
+
+static UiEl *ui_hit(UiEl *e, float x, float y);
+
+static UiEl *ui_hit_layers(const UiLayers *l, bool below, float x, float y) {
+    for (int i = l->n - 1; i >= 0; i--) {
+        if ((l->v[i]->st.z < 0) != below) continue;
+        SDL_Rect r = ui_visible(l->v[i]);
+        SDL_Point at = {(int)floorf(x * ui->scale), (int)floorf(y * ui->scale)};
+        UiEl *hit = SDL_PointInRect(&at, &r) ? ui_hit(l->v[i], x, y) : NULL;
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* the deepest element of e's flow at a window position */
+static UiEl *ui_hit_flow(UiEl *e, float x, float y, const UiLayers *layers) {
     bool in = x >= e->ax && x < e->ax + e->w && y >= e->ay && y < e->ay + e->h;
     if (e->parent && e->st.oy != K_VISIBLE && !in) return NULL;
     if (e->lines) {
         float oy = e->ay - ui_scroll(e);
         for (int i = e->nitems - 1; i >= 0; i--) {
-            UiEl *c = e->items[i].kind == I_ATOM ? ui_hit(e->items[i].el, x, y) : NULL;
+            UiEl *c = e->items[i].kind == I_ATOM && !ui_lifts(e->items[i].el) ? ui_hit(e->items[i].el, x, y) : NULL;
             if (c) return c;
         }
         /* fragments are added as they close, so inner ones come first */
@@ -2133,10 +2426,20 @@ static UiEl *ui_hit(UiEl *e, float x, float y) {
             if (x >= e->ax + f->x && x < e->ax + f->x + f->w && y >= oy + f->y && y < oy + f->y + f->h) return f->el;
         }
     } else for (UiEl *c = e->last; c; c = c->prev) {
-        UiEl *hit = c->st.display == K_NONE ? NULL : ui_hit(c, x, y);
+        UiEl *hit = c->st.display == K_NONE || ui_lifts(c) ? NULL : ui_hit(c, x, y);
         if (hit) return hit;
     }
-    return in ? e : NULL;
+    UiEl *hit = ui_hit_layers(layers, true, x, y);
+    return hit ? hit : in ? e : NULL;
+}
+
+/* the topmost element at a window position */
+static UiEl *ui_hit(UiEl *e, float x, float y) {
+    UiLayers l = ui_layers(e);
+    UiEl *hit = ui_hit_layers(&l, false, x, y);
+    if (!hit) hit = ui_hit_flow(e, x, y, &l);
+    free(l.v);
+    return hit;
 }
 
 static UiEl *ui_find(UiEl *e, uint64_t key) {
@@ -2197,11 +2500,13 @@ static void ui_rebuild(void) {
     UiEl *f = ui_find(root, ui->focus);
     if (f) f->state |= UI_FOCUS;
     double t1 = ui_now();
+    ui->lifted = false;
     ui_style(root);
     double t2 = ui_now();
     ui_fixup(root);
     root->laid = false;
     ui_layout(root, ui->vw, ui->vh, ui->vw, -1);
+    if (ui->lifted) ui_position(root);
     ui->build_ms = t1 - t0;
     ui->style_ms = t2 - t1;
     ui->layout_ms = ui_now() - t2;
