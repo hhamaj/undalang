@@ -2,7 +2,12 @@ package tests
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"math"
 	"os"
 	"os/exec"
@@ -18,8 +23,8 @@ import (
 func buildUI(t *testing.T, src string) string {
 	t.Helper()
 	cc := requireCC(t)
-	if err := exec.Command("pkg-config", "--exists", "sdl3", "freetype2", "fontconfig").Run(); err != nil {
-		t.Skip("SDL3, FreeType or fontconfig is not installed")
+	if err := exec.Command("pkg-config", "--exists", "sdl3", "freetype2", "fontconfig", "libpng", "libjpeg").Run(); err != nil {
+		t.Skip("SDL3, FreeType, fontconfig, libpng or libjpeg is not installed")
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "app.unda")
@@ -110,6 +115,9 @@ func TestUIErrors(t *testing.T) {
 		{`<p onclik="x">x</p>`, "", "", `a.html:1:4: attribute onclik is not supported, did you mean "onclick"?`},
 		{`<p onkeydown="bad">x</p>`, "", "", "a.html:1:4: onkeydown needs a key, like onkeydown.escape"},
 		{`<p onkeydown.ctrl.escpe="bad">x</p>`, "", "", `a.html:1:19: onkeydown doesn't know the key "escpe", did you mean "escape"?`},
+		{"<img alt='x'>", "", "", "a.html:1:1: <img> needs src"},
+		{`<p src="a.png">x</p>`, "", "", "a.html:1:4: src only works on img"},
+		{"<img src=\"${''}\" width=\"10%\">", "", "", `a.html:1:25: width is a number of pixels, not "10%"`},
 		{`<p onkeydown.S="bad">x</p>`, "", "", `a.html:1:14: onkeydown doesn't know the key "S"`},
 		{`<p onkeydown.a.b="bad">x</p>`, "", "", `a.html:1:16: onkeydown takes one key, write a second attribute for "b"`},
 		{"<p>${m}</p>", "", "", "a.html:1:6: identifier not found: m"},
@@ -238,6 +246,70 @@ println(unui.run(win, S("", true, []), {"hit": hit, "fill": fill, "close": close
 		if want := fmt.Sprintf("S(text: %s, open: %t, log: [%s])\n", c.text, open, c.log); out != want || errOut != "" {
 			t.Errorf("%s\ngot  %s%swant %s", c.script, out, errOut, want)
 		}
+	}
+}
+
+// images are scaled and rounded on a thread, a file that shows up or changes
+// later is picked up with the next frame, and one that can't be shown is no error
+func TestUIImages(t *testing.T) {
+	dir := t.TempDir()
+	html, css := filepath.Join(dir, "a.html"), filepath.Join(dir, "a.css")
+	if err := os.WriteFile(html, []byte(`<img src="${file}" alt="none" onclick="next">`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(css, []byte("body { margin: 0 } img { display: block; width: 100px; height: 60px; object-fit: contain; border-radius: 30px }"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	solid := func(name string, c color.Color) {
+		img := image.NewNRGBA(image.Rect(0, 0, 500, 300))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+	solid("red.png", color.NRGBA{255, 0, 0, 255})
+	solid("new.png", color.NRGBA{0, 0, 255, 128})
+	exe := buildUI(t, `import "unui" as unui
+import "process" as process
+struct S { file: string, dir: string }
+fn next(s: S) -> S { process.run("mv", s.dir + "/new.png", s.dir + "/late.png"); s }
+let args = process.args()
+let win = unui.window("test", 200, 100)
+unui.load_layout(win, args[0])
+unui.load_style(win, args[1])
+unui.run(win, S(args[2], args[3]), {"next": next})
+`)
+	at := func(shot string, x, y int) [3]byte {
+		b, err := os.ReadFile(filepath.Join(dir, shot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		le := binary.LittleEndian
+		start, w, h, size := int(le.Uint32(b[10:])), int(le.Uint32(b[18:])), int(int32(le.Uint32(b[22:]))), int(le.Uint16(b[28:]))/8
+		if h < 0 {
+			h, y = -h, -h-1-y
+		}
+		p := b[start+(h-1-y)*((w*size+3)&^3)+x*size:]
+		return [3]byte{p[2], p[1], p[0]}
+	}
+	white := [3]byte{255, 255, 255}
+	if _, errOut := runUI(exe, "shot "+dir+"/a.bmp", html, css, "red.png", dir); errOut != "" {
+		t.Error(errOut)
+	}
+	if mid, corner := at("a.bmp", 50, 30), at("a.bmp", 2, 2); mid != [3]byte{255, 0, 0} || corner != white {
+		t.Errorf("red.png: middle %v, corner %v", mid, corner)
+	}
+	_, errOut := runUI(exe, "shot "+dir+"/a.bmp; click img; shot "+dir+"/b.bmp", html, css, "late.png", dir)
+	if want := "unui: cannot show late.png: No such file or directory\n"; errOut != want {
+		t.Errorf("got %swant %s", errOut, want)
+	}
+	if before, after := at("a.bmp", 70, 40), at("b.bmp", 70, 40); before != white || after[2] != 255 || after[0] < 120 || after[0] > 135 {
+		t.Errorf("late.png: %v, then %v", before, after)
 	}
 }
 

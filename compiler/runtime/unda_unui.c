@@ -16,6 +16,8 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include <png.h>
+#include <jpeglib.h>
 
 /* arenas */
 
@@ -254,10 +256,10 @@ typedef struct UiPart { struct UiPart *next; const char *text; UiExpr *x; } UiPa
 typedef struct UiShortcut { struct UiShortcut *next; SDL_Keycode key, also; int mods; bool window, prevent; UiExpr *x; } UiShortcut;
 typedef struct UiTpl {
     struct UiTpl *next, *first;
-    const char *tag, *at, *type;
+    const char *tag, *at, *type, *size_at[2];
     UiSrc *src;
     int order;
-    UiPart *text, *id, *cls, *style, *placeholder;
+    UiPart *text, *id, *cls, *style, *placeholder, *source, *alt, *size[2]; /* size: width and height of img */
     char *var1, *var2;
     UiExpr *list, *key, *cond, *click, *submit, *model;
     UiShortcut *keys;
@@ -266,8 +268,9 @@ typedef struct UiTpl {
 } UiTpl;
 
 static const char *const ui_tags[] = {"html", "body", "div", "section", "header", "footer", "main", "nav", "p", "h1", "h2", "h3",
-    "ul", "li", "form", "span", "strong", "label", "button", "input", "br", NULL};
+    "ul", "li", "form", "span", "strong", "label", "button", "input", "br", "img", NULL};
 static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "onclick", "onsubmit", "onkeydown",
+    "src", "alt", "width", "height",
     "u-for", "u-key", "u-if", "u-else-if", "u-else", "u-model", NULL};
 
 static const char *ui_tag(const char *name) {
@@ -361,6 +364,13 @@ static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, cons
     else if (UI_IS("style")) t->style = ui_parts(src, p->a, v, end);
     else if (UI_IS("placeholder")) t->placeholder = ui_parts(src, p->a, v, end);
     else if (UI_IS("disabled")) t->disabled = true;
+    else if (UI_IS("src") || UI_IS("alt") || UI_IS("width") || UI_IS("height")) {
+        if (strcmp(t->tag, "img")) ui_fail(src, at, "%s only works on img", name);
+        UiPart *part = ui_parts(src, p->a, v, end);
+        if (UI_IS("src")) t->source = part;
+        else if (UI_IS("alt")) t->alt = part;
+        else { t->size[UI_IS("height")] = part; t->size_at[UI_IS("height")] = v; }
+    }
     else if (UI_IS("type")) {
         t->type = ui_strn(p->a, v, (size_t)(end - v));
         bool button = t->tag && !strcmp(t->tag, "button");
@@ -469,7 +479,8 @@ static UiTpl *ui_nodes(UiParse *p, const UiTpl *parent, int *order) {
             if (t->key && !t->list) ui_fail(p->src, at, "u-key needs u-for");
             if (t->branch >= 2 && chain != 1 && chain != 2) ui_fail(p->src, at, "u-else needs a u-if element right before it");
             chain = t->branch;
-            if (strcmp(name, "input") && strcmp(name, "br") && p->p[-2] != '/') t->first = ui_nodes(p, t, order);
+            if (!strcmp(name, "img") && !t->source) ui_fail(p->src, at, "<img> needs src");
+            if (strcmp(name, "input") && strcmp(name, "br") && strcmp(name, "img") && p->p[-2] != '/') t->first = ui_nodes(p, t, order);
         }
         *tail = t;
         tail = &t->next;
@@ -488,15 +499,17 @@ typedef enum {
     P_WIDTH, P_HEIGHT, P_MINW, P_MINH, P_MAXW, P_MAXH, P_MARGIN, P_MARGIN_END = P_MARGIN + 3, P_PADDING, P_PADDING_END = P_PADDING + 3,
     P_BWIDTH, P_BWIDTH_END = P_BWIDTH + 3, P_BSTYLE, P_BSTYLE_END = P_BSTYLE + 3, P_BCOLOR, P_BCOLOR_END = P_BCOLOR + 3,
     P_RADIUS, P_BG, P_COLOR, P_SIZE, P_WEIGHT, P_FAMILY, P_LINE, P_TALIGN, P_DECOR, P_OX, P_OY, P_SIZING, P_CURSOR, P_LIST,
-    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX
+    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX, P_FIT
 } UiProp;
 
 typedef enum { K_BLOCK, K_FLEX, K_INLINE, K_INLINE_BLOCK, K_LIST_ITEM, K_NONE, K_ROW, K_COLUMN, K_NOWRAP, K_WRAP, K_START, K_END,
     K_CENTER, K_BETWEEN, K_AROUND, K_EVENLY, K_STRETCH, K_BASELINE, K_AUTO, K_SOLID, K_LEFT, K_RIGHT, K_UNDERLINE, K_THROUGH,
-    K_VISIBLE, K_HIDDEN, K_SCROLL, K_CONTENT, K_BORDER, K_DEFAULT, K_POINTER, K_TEXT, K_DISC, K_STATIC, K_RELATIVE, K_ABSOLUTE, K_FIXED, K_INHERIT } UiKw;
+    K_VISIBLE, K_HIDDEN, K_SCROLL, K_CONTENT, K_BORDER, K_DEFAULT, K_POINTER, K_TEXT, K_DISC, K_STATIC, K_RELATIVE, K_ABSOLUTE, K_FIXED,
+    K_FILL, K_CONTAIN, K_COVER, K_SCALE_DOWN, K_INHERIT } UiKw;
 static const char *const ui_keywords[] = {"block", "flex", "inline", "inline-block", "list-item", "none", "row", "column", "nowrap", "wrap",
     "flex-start", "flex-end", "center", "space-between", "space-around", "space-evenly", "stretch", "baseline", "auto", "solid", "left", "right",
-    "underline", "line-through", "visible", "hidden", "scroll", "content-box", "border-box", "default", "pointer", "text", "disc", "static", "relative", "absolute", "fixed", "inherit"};
+    "underline", "line-through", "visible", "hidden", "scroll", "content-box", "border-box", "default", "pointer", "text", "disc", "static", "relative", "absolute", "fixed",
+    "fill", "contain", "cover", "scale-down", "inherit"};
 
 #define KW(k) (1ull << (k))
 #define UI_LEN 1      /* px, em, rem, vw, vh, 0 */
@@ -533,6 +546,7 @@ static const UiPropDef ui_props[] = {
     {"top", P_INSET, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"right", P_INSET + 1, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
     {"bottom", P_INSET + 2, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"left", P_INSET + 3, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
     {"z-index", P_ZINDEX, UI_NUM | UI_NEG, KW(K_AUTO)},
+    {"object-fit", P_FIT, 0, KW(K_FILL) | KW(K_CONTAIN) | KW(K_COVER) | KW(K_NONE) | KW(K_SCALE_DOWN)},
     /* shorthands, see ui_declare */
     {"margin", P_RAW, 0, 0}, {"padding", P_RAW, 0, 0}, {"border", P_RAW, 0, 0}, {"border-width", P_RAW, 0, 0}, {"border-style", P_RAW, 0, 0},
     {"border-color", P_RAW, 0, 0}, {"border-top", P_RAW, 0, 0}, {"border-right", P_RAW, 0, 0}, {"border-bottom", P_RAW, 0, 0},
@@ -888,7 +902,7 @@ typedef struct {
     const char *family;
     UiLen line; /* L_AUTO normal, L_NUM times the font size, L_PX */
     /* not inherited */
-    int display, dir, wrap, justify, align, self, ox, oy, sizing, pos, z;
+    int display, dir, wrap, justify, align, self, ox, oy, sizing, pos, z, fit;
     bool z_set;
     UiLen inset[4];
     float rowgap, colgap, grow, shrink;
@@ -911,6 +925,8 @@ struct UiEl {
     const UiTpl *tpl;
     const char *tag, *text, *id, *cls; /* tag is NULL for text and anonymous boxes */
     const char *inl, *value;
+    struct UiImage *img; /* NULL when it cannot be shown, then its alt text is a child */
+    UiLen size[2]; /* the width and height attributes, which any style overrides */
     UiEnv *env;
     uint64_t key;
     int state;
@@ -1199,6 +1215,361 @@ static uint64_t ui_hash(uint64_t h, const void *data, size_t n) {
     return h ? h : 1;
 }
 
+/*
+ * images
+ *
+ * the size comes from the file's header while the layout is built, so nothing
+ * jumps around later. a thread decodes, scales to the pixels on screen and
+ * rounds the corners. only those pixels stay in memory, a big photo in a small
+ * box costs what the box costs
+ */
+
+typedef struct UiImage {
+    struct UiImage *next;
+    char *path;
+    int64_t mtime;
+    int w, h; /* 0 when the file can't be shown */
+    struct UiPic *pics;
+} UiImage;
+
+/* an image as one box shows it. the thread owns a busy one */
+typedef struct UiPic {
+    struct UiPic *next, *sibling, *queue;
+    const char *path;
+    int w, h, fit, radius; /* in device pixels */
+    float scale;
+    enum { PIC_NEW, PIC_BUSY, PIC_DONE, PIC_READY, PIC_FAILED } state;
+    uint32_t *pixels;
+    SDL_Texture *tex;
+    UiImage *img;
+    uint64_t seen; /* the last frame it was on screen */
+} UiPic;
+
+#define UI_PIC_BYTES (32 << 20) /* what may stay for images that scrolled away */
+#define UI_MAX_PIXELS (64 << 20)
+
+static UiImage *ui_images[1024]; /* never freed, a changed file gets a new entry */
+static UiPic *ui_pics = NULL, *ui_pic_queue = NULL;
+static uint64_t ui_drawn = 0; /* frames */
+static pthread_mutex_t ui_pic_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ui_pic_wake = PTHREAD_COND_INITIALIZER;
+
+typedef struct { int w, h, turn; unsigned char *rgba; char error[JMSG_LENGTH_MAX]; } UiBitmap; /* turn: EXIF orientation */
+typedef struct { struct jpeg_error_mgr pub; jmp_buf jb; } UiJpegError;
+
+static void ui_jpeg_fail(j_common_ptr c) { longjmp(((UiJpegError *)c->err)->jb, 1); }
+static void ui_jpeg_warn(j_common_ptr c) { (void)c; } /* a damaged file shows as far as it goes */
+
+/* the orientation a camera notes in EXIF, 1 is upright */
+static int ui_exif(const unsigned char *p, size_t n) {
+    if (n < 14 || memcmp(p, "Exif\0\0", 6)) return 1;
+    p += 6;
+    n -= 6;
+    bool le = *p == 'I';
+#define U16(at) ((size_t)(le ? p[at] | p[(at) + 1] << 8 : p[at] << 8 | p[(at) + 1]))
+    size_t ifd = le ? U16(4) | U16(6) << 16 : U16(4) << 16 | U16(6);
+    if (ifd > n - 2) return 1;
+    size_t count = U16(ifd);
+    for (size_t at = ifd + 2; count-- && at + 12 <= n; at += 12)
+        if (U16(at) == 0x112) { size_t v = U16(at + 8); return v >= 1 && v <= 8 ? (int)v : 1; }
+#undef U16
+    return 1;
+}
+
+/* reads the size, or everything when the box to fill is given. b->error says why not */
+static bool ui_jpeg(FILE *f, UiBitmap *b, int box_w, int box_h) {
+    struct jpeg_decompress_struct c;
+    UiJpegError err;
+    unsigned char *volatile line = NULL;
+    c.err = jpeg_std_error(&err.pub);
+    err.pub.error_exit = ui_jpeg_fail;
+    err.pub.output_message = ui_jpeg_warn;
+    if (setjmp(err.jb)) {
+        err.pub.format_message((j_common_ptr)&c, b->error);
+        jpeg_destroy_decompress(&c);
+        free(line);
+        return false;
+    }
+    jpeg_create_decompress(&c);
+    jpeg_stdio_src(&c, f);
+    jpeg_save_markers(&c, JPEG_APP0 + 1, 0xFFFF);
+    jpeg_read_header(&c, TRUE);
+    b->turn = 1;
+    for (jpeg_saved_marker_ptr m = c.marker_list; m; m = m->next)
+        if (m->marker == JPEG_APP0 + 1 && b->turn == 1) b->turn = ui_exif(m->data, m->data_length);
+    b->w = (int)c.image_width;
+    b->h = (int)c.image_height;
+    if (box_w && (int64_t)b->w * b->h <= UI_MAX_PIXELS) {
+        /* the decoder can skip detail that's too fine for the box */
+        if (b->turn > 4) { int t = box_w; box_w = box_h; box_h = t; }
+        c.scale_num = c.scale_denom = 1;
+        while (c.scale_denom < 8 && b->w / (int)c.scale_denom / 2 >= box_w && b->h / (int)c.scale_denom / 2 >= box_h) c.scale_denom *= 2;
+        bool cmyk = c.num_components == 4;
+        c.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
+        jpeg_start_decompress(&c);
+        b->w = (int)c.output_width;
+        b->h = (int)c.output_height;
+        b->rgba = u_xalloc((size_t)b->w * (size_t)b->h * 4);
+        line = u_xalloc((size_t)b->w * 4);
+        for (int y = 0; y < b->h; y++) {
+            JSAMPROW row = line;
+            jpeg_read_scanlines(&c, &row, 1);
+            unsigned char *to = b->rgba + (size_t)y * (size_t)b->w * 4;
+            for (int x = 0; x < b->w; x++) {
+                for (int k = 0; k < 3; k++) {
+                    if (!cmyk) { to[x * 4 + k] = row[x * 3 + k]; continue; }
+                    /* Adobe writes ink inverted */
+                    int ink = row[x * 4 + k], black = row[x * 4 + 3];
+                    if (!c.saw_Adobe_marker) { ink = 255 - ink; black = 255 - black; }
+                    to[x * 4 + k] = (unsigned char)(ink * black / 255);
+                }
+                to[x * 4 + 3] = 255;
+            }
+        }
+    }
+    jpeg_destroy_decompress(&c);
+    free(line);
+    return !*b->error;
+}
+
+static bool ui_png(FILE *f, UiBitmap *b, bool decode) {
+    png_image im = {.version = PNG_IMAGE_VERSION};
+    bool ok = png_image_begin_read_from_stdio(&im, f);
+    b->turn = 1;
+    if (ok) {
+        b->w = (int)im.width;
+        b->h = (int)im.height;
+        if (decode && (int64_t)im.width * im.height <= UI_MAX_PIXELS) {
+            im.format = PNG_FORMAT_RGBA;
+            b->rgba = u_xalloc(PNG_IMAGE_SIZE(im));
+            ok = png_image_finish_read(&im, NULL, b->rgba, 0, NULL);
+        }
+    }
+    if (!ok) snprintf(b->error, sizeof b->error, "%s", im.message);
+    png_image_free(&im);
+    return ok;
+}
+
+static bool ui_decode(const char *path, UiBitmap *b, int box_w, int box_h) {
+    unsigned char magic[4] = {0};
+    *b = (UiBitmap){0};
+    FILE *f = fopen(path, "rbe");
+    if (!f) { snprintf(b->error, sizeof b->error, "%s", strerror(errno)); return false; }
+    size_t n = fread(magic, 1, 4, f);
+    rewind(f);
+    bool ok = false;
+    if (n == 4 && !memcmp(magic, "\x89PNG", 4)) ok = ui_png(f, b, box_w > 0);
+    else if (n == 4 && !memcmp(magic, "\xFF\xD8\xFF", 3)) ok = ui_jpeg(f, b, box_w, box_h);
+    else snprintf(b->error, sizeof b->error, "only PNG and JPEG are supported");
+    fclose(f);
+    if (ok && (int64_t)b->w * b->h > UI_MAX_PIXELS) { snprintf(b->error, sizeof b->error, "more than 64 megapixels"); ok = false; }
+    if (!ok) { free(b->rgba); b->rgba = NULL; }
+    return ok;
+}
+
+/* turns the pixels upright */
+static void ui_turn(UiBitmap *b) {
+    if (b->turn == 1) return;
+    int w = b->w, h = b->h, dw = b->turn > 4 ? h : w, dh = b->turn > 4 ? w : h;
+    uint32_t *from = (uint32_t *)b->rgba, *to = u_xalloc((size_t)w * (size_t)h * 4);
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++) {
+            int sx = b->turn > 4 ? y : x, sy = b->turn > 4 ? x : y;
+            if (b->turn == 2 || b->turn == 3 || b->turn == 7 || b->turn == 8) sx = w - 1 - sx;
+            if (b->turn == 3 || b->turn == 4 || b->turn == 6 || b->turn == 7) sy = h - 1 - sy;
+            to[(size_t)y * (size_t)dw + (size_t)x] = from[(size_t)sy * (size_t)w + (size_t)sx];
+        }
+    free(b->rgba);
+    b->rgba = (unsigned char *)to;
+    b->w = dw;
+    b->h = dh;
+    b->turn = 1;
+}
+
+/* where the whole image goes for its object-fit, in device pixels from the box's corner */
+static SDL_Rect ui_fitted(const UiPic *p, int w, int h) {
+    float x = (float)p->w / (float)w, y = (float)p->h / (float)h, s = p->scale;
+    if (p->fit == K_FILL) return (SDL_Rect){0, 0, p->w, p->h};
+    if (p->fit == K_COVER) s = fmaxf(x, y);
+    else if (p->fit == K_CONTAIN) s = fminf(x, y);
+    else if (p->fit == K_SCALE_DOWN) s = fminf(s, fminf(x, y));
+    float fw = (float)w * s, fh = (float)h * s, left = ((float)p->w - fw) / 2, top = ((float)p->h - fh) / 2;
+    SDL_Rect r = {(int)roundf(left), (int)roundf(top), 0, 0};
+    r.w = (int)fmaxf(1, roundf(left + fw) - (float)r.x);
+    r.h = (int)fmaxf(1, roundf(top + fh) - (float)r.y);
+    return r;
+}
+
+/* the source pixels that make up output pixel at, out of size drawn from n at offset */
+static int ui_filter(int at, int offset, int size, int n, int *first, float *weights) {
+    float step = (float)n / (float)size, reach = fmaxf(1, step), center = ((float)(at - offset) + 0.5f) * step, sum = 0;
+    if (at < offset || at >= offset + size) return 0;
+    int lo = (int)fmaxf(0, floorf(center - reach)), hi = (int)fminf((float)n, ceilf(center + reach)), count = 0;
+    for (int i = lo; i < hi; i++) {
+        float w = 1 - fabsf((float)i + 0.5f - center) / reach;
+        if (w <= 0) { if (count) break; continue; }
+        if (!count) *first = i;
+        weights[count++] = w;
+        sum += w;
+    }
+    for (int i = 0; i < count; i++) weights[i] /= sum;
+    return count;
+}
+
+/* scales with a triangle filter, crops to the box and rounds its corners */
+static uint32_t *ui_scale_pic(const UiPic *p, const UiBitmap *b) {
+    SDL_Rect r = ui_fitted(p, p->img->w, p->img->h); /* b may be smaller already */
+    int W = p->w, H = p->h, most = 2 * (b->w / r.w + b->h / r.h) + 8;
+    uint32_t *out = u_xalloc((size_t)W * (size_t)H * 4);
+    float *weights = u_xalloc((size_t)most * sizeof *weights), *row = u_xalloc((size_t)b->w * 4 * sizeof *row);
+    float *across = u_xalloc((size_t)W * (size_t)most * sizeof *across);
+    int *first = u_xalloc((size_t)W * sizeof *first), *count = u_xalloc((size_t)W * sizeof *count);
+    for (int x = 0; x < W; x++) count[x] = ui_filter(x, r.x, r.w, b->w, &first[x], across + (size_t)x * (size_t)most);
+    for (int y = 0; y < H; y++) {
+        int top = 0, n = ui_filter(y, r.y, r.h, b->h, &top, weights);
+        if (!n) continue;
+        memset(row, 0, (size_t)b->w * 4 * sizeof *row);
+        for (int i = 0; i < n; i++) {
+            const unsigned char *s = b->rgba + (size_t)(top + i) * (size_t)b->w * 4;
+            for (int x = 0; x < b->w * 4; x += 4) {
+                float a = weights[i] * (float)s[x + 3];
+                row[x] += a * (float)s[x];
+                row[x + 1] += a * (float)s[x + 1];
+                row[x + 2] += a * (float)s[x + 2];
+                row[x + 3] += a;
+            }
+        }
+        for (int x = 0; x < W; x++) {
+            float v[4] = {0};
+            for (int i = 0; i < count[x]; i++)
+                for (int k = 0; k < 4; k++) v[k] += across[(size_t)x * (size_t)most + (size_t)i] * row[(first[x] + i) * 4 + k];
+            float a = v[3], R = (float)p->radius;
+            float cx = fmaxf(R - (float)x - 0.5f, (float)x + 0.5f - (float)W + R), cy = fmaxf(R - (float)y - 0.5f, (float)y + 0.5f - (float)H + R);
+            if (cx > 0 && cy > 0) v[3] *= fmaxf(0, fminf(1, R - hypotf(cx, cy) + 0.5f));
+            if (a <= 0) continue;
+            out[(size_t)y * (size_t)W + (size_t)x] = (uint32_t)(v[3] + 0.5f) << 24 | (uint32_t)(v[0] / a + 0.5f) << 16 | (uint32_t)(v[1] / a + 0.5f) << 8 | (uint32_t)(v[2] / a + 0.5f);
+        }
+    }
+    free(weights); free(row); free(across); free(first); free(count);
+    return out;
+}
+
+static void *ui_pic_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&ui_pic_lock);
+    for (;;) {
+        while (!ui_pic_queue) pthread_cond_wait(&ui_pic_wake, &ui_pic_lock);
+        UiPic *p = ui_pic_queue;
+        ui_pic_queue = p->queue;
+        p->state = PIC_BUSY;
+        pthread_mutex_unlock(&ui_pic_lock);
+        UiBitmap b;
+        SDL_Rect r = ui_fitted(p, p->img->w, p->img->h);
+        bool ok = ui_decode(p->path, &b, r.w, r.h);
+        if (ok) {
+            ui_turn(&b);
+            p->pixels = ui_scale_pic(p, &b);
+            free(b.rgba);
+        } else fprintf(stderr, "unui: cannot show %s: %s\n", p->path, b.error);
+        pthread_mutex_lock(&ui_pic_lock);
+        p->state = ok ? PIC_DONE : PIC_FAILED;
+        SDL_Event wake = {.type = SDL_EVENT_USER};
+        SDL_PushEvent(&wake);
+    }
+    return NULL;
+}
+
+static UiImage *ui_image(const char *src) {
+    USb sb = {0};
+    const char *slash = strrchr(ui->layout_path, '/');
+    if (*src != '/' && slash) sb_putn(&sb, ui->layout_path, (size_t)(slash + 1 - ui->layout_path));
+    sb_puts(&sb, src);
+    struct stat st;
+    int64_t mtime = stat(sb.buf, &st) ? 0 : (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+    UiImage **bucket = &ui_images[ui_hash(1469598103934665603ull, sb.buf, sb.len) % 1024], *im = *bucket;
+    while (im && strcmp(im->path, sb.buf)) im = im->next;
+    if (im && im->mtime == mtime) { free(sb.buf); return im; }
+    im = u_xalloc(sizeof *im);
+    *im = (UiImage){.next = *bucket, .path = strdup(sb.buf), .mtime = mtime};
+    *bucket = im;
+    UiBitmap b;
+    if (ui_decode(sb.buf, &b, 0, 0)) { im->w = b.turn > 4 ? b.h : b.w; im->h = b.turn > 4 ? b.w : b.h; }
+    else fprintf(stderr, "unui: cannot show %s: %s\n", src, b.error);
+    free(sb.buf);
+    return im;
+}
+
+/* takes over what the thread finished. returns whether there's something new to draw */
+static bool ui_pics_take(void) {
+    bool any = false;
+    pthread_mutex_lock(&ui_pic_lock);
+    for (UiPic *p = ui_pics; p; p = p->next) {
+        if (p->state != PIC_DONE) continue;
+        p->tex = SDL_CreateTexture(ui->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, p->w, p->h);
+        if (p->tex) {
+            SDL_UpdateTexture(p->tex, NULL, p->pixels, p->w * 4);
+            SDL_SetTextureBlendMode(p->tex, SDL_BLENDMODE_BLEND);
+        }
+        free(p->pixels);
+        p->pixels = NULL;
+        p->state = p->tex ? PIC_READY : PIC_FAILED;
+        any = true;
+    }
+    pthread_mutex_unlock(&ui_pic_lock);
+    return any;
+}
+
+static UiPic *ui_pic_drop(UiPic *p) {
+    UiPic **link = &p->img->pics, *next = p->next;
+    while (*link != p) link = &(*link)->sibling;
+    *link = p->sibling;
+    if (p->tex) SDL_DestroyTexture(p->tex);
+    free(p);
+    return next;
+}
+
+/* after a frame: asks for the images it was missing and forgets the ones it doesn't need */
+static void ui_pics_update(void) {
+    static bool started = false;
+    size_t bytes = 0;
+    pthread_mutex_lock(&ui_pic_lock);
+    ui_pic_queue = NULL;
+    UiPic **tail = &ui_pic_queue;
+    for (UiPic **at = &ui_pics, *p; (p = *at);) {
+        if (p->state == PIC_READY) bytes += (size_t)p->w * (size_t)p->h * 4;
+        if (p->state == PIC_NEW && p->seen != ui_drawn) { *at = ui_pic_drop(p); continue; }
+        at = &p->next;
+        if (p->state != PIC_NEW) continue;
+        p->queue = NULL;
+        *tail = p;
+        tail = &p->queue;
+    }
+    while (bytes > UI_PIC_BYTES) {
+        UiPic **oldest = NULL;
+        for (UiPic **p = &ui_pics; *p; p = &(*p)->next)
+            if ((*p)->state == PIC_READY && (*p)->seen != ui_drawn && (!oldest || (*p)->seen < (*oldest)->seen)) oldest = p;
+        if (!oldest) break;
+        bytes -= (size_t)(*oldest)->w * (size_t)(*oldest)->h * 4;
+        *oldest = ui_pic_drop(*oldest);
+    }
+    bool wanted = ui_pic_queue != NULL;
+    if (wanted) pthread_cond_signal(&ui_pic_wake);
+    pthread_mutex_unlock(&ui_pic_lock);
+    if (!wanted || started) return;
+    pthread_t th;
+    if (pthread_create(&th, NULL, ui_pic_thread, NULL)) u_panic("cannot start a thread for images");
+    pthread_detach(th);
+    started = true;
+}
+
+static bool ui_pics_waiting(void) {
+    bool any = false;
+    pthread_mutex_lock(&ui_pic_lock);
+    for (UiPic *p = ui_pics; p; p = p->next) any |= p->seen == ui_drawn && p->state < PIC_READY;
+    pthread_mutex_unlock(&ui_pic_lock);
+    return any;
+}
+
 static UiEl *ui_append(UiEl *parent, const char *tag) {
     UiEl *e = ui_new(&ui->frame_mem, sizeof *e);
     e->tag = tag;
@@ -1230,6 +1601,17 @@ static void ui_build_one(UiEl *parent, const UiTpl *t, UiEnv *env, uint64_t key)
             UiPart part = {.x = t->model};
             e->value = ui_text(t->src, &part, env);
         } else e->value = "";
+    }
+    if (t->source) {
+        const char *src = ui_text(t->src, t->source, env);
+        UiImage *im = *src ? ui_image(src) : NULL;
+        if (im && im->w) e->img = im;
+        else if (t->alt) ui_append(e, NULL)->text = ui_text(t->src, t->alt, env);
+        for (int i = 0; i < 2; i++) {
+            const char *v = ui_text(t->src, t->size[i], env);
+            if (v && !ui_length(v, UI_NUM, &e->size[i])) ui_fail(t->src, t->size_at[i], "%s is a number of pixels, not \"%s\"", i ? "height" : "width", v);
+            if (v) e->size[i].unit = L_PX;
+        }
     }
     ui_build(e, t->first, env);
 }
@@ -1315,6 +1697,7 @@ static void ui_inherit(UiStyle *st, const UiStyle *parent) {
     for (int i = 0; i < 4; i++) { st->bstyle[i] = K_NONE; st->margin[i].unit = st->pad[i].unit = L_PX; }
     st->radius.unit = L_PX;
     st->pos = K_STATIC;
+    st->fit = K_FILL;
     for (int i = 0; i < 4; i++) st->inset[i].unit = L_AUTO;
 }
 
@@ -1340,6 +1723,7 @@ static void ui_apply(UiStyle *st, const UiStyle *parent, const UiDecl *d) {
     if (p >= P_INSET && p <= P_INSET_END) { st->inset[p - P_INSET] = l; return; }
     switch (d->prop) {
     case P_POSITION: st->pos = d->kw; break;
+    case P_FIT: st->fit = d->kw; break;
     case P_ZINDEX: st->z = (int)l.v; st->z_set = d->kw != K_AUTO; break;
     case P_DISPLAY: st->display = d->kw; break;
     case P_DIRECTION: st->dir = d->kw; break;
@@ -1455,8 +1839,14 @@ static void ui_style(UiEl *e) {
             e->st.size = d->kw == K_INHERIT ? base : l.unit == L_PCT ? l.v * base / 100 : l.v;
         }
         for (int i = 0; i < 4; i++) e->st.bw[i] = 3;
+        if (e->size[0].unit) e->st.w = e->size[0];
+        if (e->size[1].unit) e->st.h = e->size[1];
         for (int i = 0; i < full.n; i++) ui_apply(&e->st, parent, full.list[i]);
         if (!strcmp(e->tag, "br")) e->st.display = K_INLINE;
+        if (!strcmp(e->tag, "img")) {
+            if (e->st.display == K_INLINE && (e->img || e->st.w.unit != L_AUTO || e->st.h.unit != L_AUTO)) e->st.display = K_INLINE_BLOCK;
+            if (e->st.display == K_FLEX) e->st.display = K_BLOCK;
+        }
     }
     UiStyle *st = &e->st;
     for (int i = 0; i < 4; i++) {
@@ -1552,6 +1942,22 @@ static float ui_clamp(const UiEl *e, float v, float base, bool vertical) {
     return fmaxf(v, vertical ? ui_vedge(e) : ui_hedge(e));
 }
 
+/* the border box of an image, for the sides that aren't given (-1). an auto
+ * side follows the other one, CSS 2.1 10.4 says how both fit min and max */
+static void ui_image_size(const UiEl *e, float cbw, float cbh, float *w, float *h) {
+    float iw = (float)e->img->w, ih = (float)e->img->h, eh = ui_hedge(e), ev = ui_vedge(e);
+    if (*w < 0 && (*w = ui_size(e, e->st.w, cbw, false)) >= 0) *w = ui_clamp(e, *w, cbw, false);
+    if (*h < 0 && (*h = ui_size(e, e->st.h, cbh, true)) >= 0) *h = ui_clamp(e, *h, cbh, true);
+    if (*w >= 0 && *h >= 0) return;
+    if (*w >= 0) { *h = ui_clamp(e, (*w - eh) * ih / iw + ev, cbh, true); return; }
+    if (*h >= 0) { *w = ui_clamp(e, (*h - ev) * iw / ih + eh, cbw, false); return; }
+    float sw = (ui_clamp(e, iw + eh, cbw, false) - eh) / iw, sh = (ui_clamp(e, ih + ev, cbh, true) - ev) / ih;
+    if ((sw < 1 && sh <= 1) || (sh < 1 && sw <= 1)) sw = sh = fminf(sw, sh);
+    else if (sw >= 1 && sh >= 1) sw = sh = fmaxf(sw, sh);
+    *w = ui_clamp(e, iw * sw + eh, cbw, false);
+    *h = ui_clamp(e, ih * sh + ev, cbh, true);
+}
+
 static void ui_layout(UiEl *e, float cbw, float cbh, float fw, float fh);
 static void ui_intrinsic(UiEl *e);
 
@@ -1628,6 +2034,20 @@ static void ui_items(UiEl *e) {
 static void ui_intrinsic(UiEl *e) {
     if (e->imax > 0) return;
     ui_edges(e, 0);
+    if (e->img) {
+        float w = -1, h = -1, edge = ui_hedge(e);
+        UiLen set = e->st.w;
+        ui_image_size(e, -1, -1, &w, &h);
+        e->imax = fmaxf(w, 0.001f);
+        /* a width in percent lets it shrink to nothing */
+        e->imin = set.unit == L_PCT || e->st.maxw.unit == L_PCT ? edge : e->imax;
+        e->st.w.unit = L_AUTO;
+        w = h = -1;
+        ui_image_size(e, -1, -1, &w, &h);
+        e->st.w = set;
+        e->cmin = w;
+        return;
+    }
     float lo = 0, hi = 0;
     if (ui_is(e, "input")) lo = hi = ui_width(&e->st, "0", 1) * 20;
     else if (e->lines) {
@@ -1686,7 +2106,7 @@ static void ui_frag(UiEl *box, UiEl *el, float x0, float x1, float base) {
 }
 
 /* lines of text and inline boxes. returns the content height */
-static float ui_lines(UiEl *e, float cw) {
+static float ui_lines(UiEl *e, float cw, float ch) {
     ui_items(e);
     float left = e->pad[3] + e->st.bw[3], y = e->pad[0] + e->st.bw[0], top = y;
     float asc, desc, above0, below0;
@@ -1698,7 +2118,10 @@ static float ui_lines(UiEl *e, float cw) {
         UiItem *it = &e->items[i];
         opens += it->kind == I_OPEN;
         if (it->kind != I_ATOM) continue;
-        ui_layout(it->el, cw, -1, ui_shrink_width(it->el, cw), -1);
+        float w = -1, h = -1;
+        if (it->el->img) { ui_edges(it->el, cw); ui_image_size(it->el, cw, ch, &w, &h); }
+        else w = ui_shrink_width(it->el, cw);
+        ui_layout(it->el, cw, ch, w, h);
         it->w = it->el->w + it->el->mar[1] + it->el->mar[3];
     }
     e->nfrags = 0;
@@ -1859,7 +2282,18 @@ static float ui_flex(UiEl *e, float cw, float ch) {
         ui_edges(c, cw);
         it->mar = row ? c->mar[1] + c->mar[3] : c->mar[0] + c->mar[2];
         float size = ui_size(c, row ? c->st.w : c->st.h, space, !row), content;
-        if (row) content = c->imax;
+        if (row && c->img) {
+            /* a height that's known, or stretched to, decides the width */
+            float h = -1;
+            content = -1;
+            if (ch >= 0 && c->st.h.unit == L_AUTO && e->st.wrap == K_NOWRAP && ui_align_of(e, c) == K_STRETCH && c->st.margin[0].unit != L_AUTO && c->st.margin[2].unit != L_AUTO)
+                h = ui_clamp(c, ch - c->mar[0] - c->mar[2], ch, true);
+            UiLen set = c->st.w;
+            c->st.w.unit = L_AUTO;
+            ui_image_size(c, cw, ch, &content, &h);
+            c->st.w = set;
+            c->cmin = content;
+        } else if (row) content = c->imax;
         else {
             float w = ui_size(c, c->st.w, cw, false);
             bool stretch = ui_align_of(e, c) == K_STRETCH && w < 0 && c->st.margin[1].unit != L_AUTO && c->st.margin[3].unit != L_AUTO;
@@ -1970,6 +2404,13 @@ static void ui_layout(UiEl *e, float cbw, float cbh, float fw, float fh) {
     e->mb = ui_margin(e->mar[2]);
     e->base = -1;
     e->through = false;
+    if (e->img) {
+        e->w = fw;
+        e->h = fh;
+        ui_image_size(e, cbw, cbh, &e->w, &e->h);
+        e->sh = e->h - e->st.bw[0] - e->st.bw[2];
+        return;
+    }
 
     float w = fw;
     if (w < 0) {
@@ -1987,7 +2428,7 @@ static void ui_layout(UiEl *e, float cbw, float cbh, float fw, float fh) {
         content = above + below;
         e->base = e->pad[0] + e->st.bw[0] + (ch >= 0 ? (ch - content) / 2 : 0) + above;
     } else if (e->st.display == K_FLEX) content = ui_flex(e, cw, ch);
-    else if (e->lines) content = ui_lines(e, cw);
+    else if (e->lines) content = ui_lines(e, cw, ch);
     else {
         /* margins stay inside a box that makes its own formatting context */
         bool inside = !e->parent || fw >= 0 || e->st.oy != K_VISIBLE || e->st.display == K_INLINE_BLOCK || e->parent->st.display == K_FLEX;
@@ -2092,6 +2533,8 @@ static void ui_position_out(UiEl *e) {
     for (int i = 0; i < 4; i++) in[i] = ui_px(e->st.inset[i], i % 2 ? w : h, NAN);
     const UiLen *mar = e->st.margin;
     float width = ui_size(e, e->st.w, w, false), mx = e->mar[1] + e->mar[3];
+    float height = -1;
+    if (e->img) ui_image_size(e, w, h, &width, &height);
     if (width < 0) {
         float start = fx + e->flow.w * e->flow.atx, avail = w - mx;
         if (!isnan(in[1]) && !isnan(in[3])) width = avail - in[1] - in[3];
@@ -2102,8 +2545,7 @@ static void ui_position_out(UiEl *e) {
         ui_edges(e, w);
     }
     width = ui_clamp(e, width, w, false);
-    float height = -1;
-    if (ui_size(e, e->st.h, h, true) < 0 && !isnan(in[0]) && !isnan(in[2]))
+    if (height < 0 && ui_size(e, e->st.h, h, true) < 0 && !isnan(in[0]) && !isnan(in[2]))
         height = ui_clamp(e, h - in[0] - in[2] - e->mar[0] - e->mar[2], h, true);
     e->laid = false;
     ui_layout(e, w, h, width, height);
@@ -2366,6 +2808,33 @@ static void ui_clip(const SDL_Rect *r) {
     SDL_SetRenderClipRect(ui->ren, r);
 }
 
+static void ui_draw_image(UiEl *e, const SDL_Rect *clip) {
+    float s = ui->scale;
+    int x0 = (int)roundf((e->ax + e->st.bw[3] + e->pad[3]) * s), y0 = (int)roundf((e->ay + e->st.bw[0] + e->pad[0]) * s);
+    int w = (int)roundf((e->ax + e->w - e->st.bw[1] - e->pad[1]) * s) - x0, h = (int)roundf((e->ay + e->h - e->st.bw[2] - e->pad[2]) * s) - y0;
+    SDL_Rect box = {x0, y0, w, h};
+    if (w <= 0 || h <= 0 || (int64_t)w * h > UI_MAX_PIXELS || !SDL_HasRectIntersection(&box, clip)) return;
+    /* shortcut: one radius for all corners, right as long as border and padding are even */
+    int radius = (int)fmaxf(0, roundf((ui_px(e->st.radius, fminf(e->w, e->h), 0) - e->st.bw[0] - e->pad[0]) * s));
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+    UiPic *p = e->img->pics, *old = NULL;
+    for (; p && !(p->w == w && p->h == h && p->fit == e->st.fit && p->radius == radius && p->scale == s); p = p->sibling)
+        if (p->tex && (!old || p->seen > old->seen)) old = p;
+    if (!p) {
+        p = u_xalloc(sizeof *p);
+        *p = (UiPic){.next = ui_pics, .sibling = e->img->pics, .path = e->img->path, .w = w, .h = h, .fit = e->st.fit, .radius = radius, .scale = s, .img = e->img};
+        ui_pics = e->img->pics = p;
+        for (UiPic *q = p->sibling; q; q = q->sibling) if (q->tex && (!old || q->seen > old->seen)) old = q;
+    }
+    p->seen = ui_drawn;
+    /* while a new size is on its way the last one stands in */
+    SDL_Texture *tex = p->tex ? p->tex : old ? old->tex : NULL;
+    if (!tex) return;
+    ui_flush();
+    SDL_RenderTexture(ui->ren, tex, NULL, &(SDL_FRect){(float)x0, (float)y0, (float)w, (float)h});
+}
+
 static void ui_paint(UiEl *e, SDL_Rect clip);
 
 static void ui_paint_layers(const UiLayers *l, bool below, SDL_Rect clip) {
@@ -2377,6 +2846,19 @@ static void ui_paint_layers(const UiLayers *l, bool below, SDL_Rect clip) {
         ui_paint(l->v[i], r);
         ui_clip(&clip);
     }
+}
+
+/* the baseline of the first line in e, -1 without one. e->base is the last line's */
+static float ui_first_line(const UiEl *e) {
+    if (e->lines) {
+        for (int i = 0; i < e->nitems; i++) if (e->items[i].kind != I_OUT && e->items[i].kind != I_BREAK) return e->items[i].y;
+        return -1;
+    }
+    for (const UiEl *c = e->first; c; c = c->next) {
+        float base = ui_flows(c) ? ui_first_line(c) : -1;
+        if (base >= 0) return c->y + base;
+    }
+    return -1;
 }
 
 /* e and what's in its flow, on top of the layers with a negative z-index */
@@ -2394,10 +2876,11 @@ static void ui_paint_flow(UiEl *e, SDL_Rect clip, const UiLayers *layers) {
     ui_paint_layers(layers, true, clip);
     float oy = e->ay - ui_scroll(e), lo = (float)clip.y / s, hi = (float)(clip.y + clip.h) / s;
     if (e->st.display == K_LIST_ITEM && e->st.list == K_DISC) {
-        float d = roundf(e->st.size * 0.35f), base = e->base >= 0 ? e->base : e->st.size;
+        float d = roundf(e->st.size * 0.35f), line = ui_first_line(e), base = line >= 0 ? line : e->st.size;
         ui_round(roundf((e->ax - e->st.size) * s), roundf((e->ay + base - e->st.size * 0.3f - d / 2) * s), d * s, d * s, (int)(d * s / 2), 0, e->st.color);
     }
-    if (ui_is(e, "input")) {
+    if (e->img) ui_draw_image(e, &clip);
+    else if (ui_is(e, "input")) {
         bool focus = ui->focus == e->key, empty = !*e->value;
         UiStyle st = e->st;
         const char *t = empty && e->text ? e->text : e->value;
@@ -2573,6 +3056,8 @@ static void ui_rebuild(void) {
 
 static void ui_draw(void) {
     double t0 = ui_now();
+    ui_drawn++;
+    ui_pics_take();
     SDL_Rect all = {0, 0, (int)(ui->vw * ui->scale), (int)(ui->vh * ui->scale)};
     ui_place(ui->root, 0, 0);
     /* the canvas takes the background of html, or body's */
@@ -2593,6 +3078,7 @@ static void ui_draw(void) {
         ui_draw_text(&st, ui->error, (int)strlen(ui->error), 8, ui->vh - 10, 0);
     }
     ui_flush();
+    ui_pics_update();
     ui->paint_ms = ui_now() - t0;
     SDL_RenderPresent(ui->ren);
 }
@@ -3189,6 +3675,7 @@ static void ui_loop(double ms) {
         if (!idle) {
             do ui_event(&ev); while (!ui->dirty && SDL_PollEvent(&ev));
         }
+        if (ui_pics_take()) ui->dirty = true;
         ui_results();
         ui_reload();
         if (ui->dirty) ui_frame();
@@ -3310,7 +3797,7 @@ static void ui_script(char *text) {
         else if (!strcmp(cmd, "jobs")) while (ui->running) ui_loop(1);
         else if (!strcmp(cmd, "dump")) ui_dump(ui->root, 0);
         else if (!strcmp(cmd, "shot")) {
-            ui_draw();
+            do ui_draw(); while (ui_pics_waiting() && (SDL_Delay(1), true));
             ui_draw();
             SDL_Surface *s = SDL_RenderReadPixels(ui->ren, NULL);
             if (!s || !SDL_SaveBMP(s, arg)) u_panic("cannot save %s: %s", arg, SDL_GetError());

@@ -14,7 +14,7 @@ app.whenReady().then(async () => {
     if ((name === "text") !== text) continue
     const read = ext => fs.readFileSync(path.join(__dirname, name + ext), "utf8")
     const win = new BrowserWindow({ ...size, useContentSize: true, show: false, frame: false })
-    const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${read(".css")}</style></head><body>${read(".html")}</body></html>`
+    const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="file://${__dirname}/"><style>${read(".css")}</style></head><body>${read(".html")}</body></html>`
     const out = path.join(app.getPath("temp"), "unda-ui-case.html")
     fs.writeFileSync(out, page)
     await win.loadFile(out)

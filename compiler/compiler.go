@@ -53,9 +53,9 @@ func Build(path string, opts Options) error {
 	}
 	libs := prog.Libraries
 	if usesUnui(prog) {
-		flags, err := exec.Command("pkg-config", "--cflags", "--libs", "sdl3", "freetype2", "fontconfig").Output()
+		flags, err := exec.Command("pkg-config", "--cflags", "--libs", "sdl3", "freetype2", "fontconfig", "libpng", "libjpeg").Output()
 		if err != nil {
-			return errors.New("the unui module needs pkg-config and the development files of SDL3, FreeType and fontconfig")
+			return errors.New("the unui module needs pkg-config and the development files of SDL3, FreeType, fontconfig, libpng and libjpeg")
 		}
 		libs = append(strings.Fields(string(flags)), libs...)
 	}

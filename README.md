@@ -122,7 +122,7 @@ flowchart LR
 ## Desktop apps
 
 > [!NOTE]
-> The `unui` module is a prototype. It runs on Linux, on Wayland through Xwayland, and draws on the CPU. It needs `pkg-config` and the development files of SDL3, FreeType and fontconfig.
+> The `unui` module is a prototype. It runs on Linux, on Wayland through Xwayland, and draws on the CPU. It needs `pkg-config` and the development files of SDL3, FreeType, fontconfig, libpng and libjpeg.
 
 A window is an HTML file, a CSS file and a state. A handler gets the state and returns the next one, the screen follows:
 
@@ -153,7 +153,8 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
 
 - Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms, `onkeydown.escape="close"` for keys. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
 - Keys: `onkeydown.escape`, `onkeydown.ctrl.s`, with the names from Vue (`enter`, `esc`, `tab`, `space`, `delete` for both Delete and Backspace, `up`, `down`, `left`, `right`, `page-up`, `f5`), letters, digits and signs as themselves (`onkeydown.ctrl.ş`, `onkeydown.?`), `slash`, `period` and `equal`, and the modifiers `ctrl`, `shift`, `alt` and `meta`, which have to match exactly. A sign counts however the keyboard layout types it, with shift or without. Like in a browser, an element only gets keys while the focus is on it or on something inside it. `onkeydown.escape.window="close"` gets them wherever the focus is, which is what menus, dialogs and shortcuts need. One press runs one handler: the closest around the focus, or else the last `.window` one in the layout. The key still does what it normally does, `.prevent` stops that (`onkeydown.enter.prevent="send"`).
-- Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, `position` (`relative`, `absolute`, `fixed`) with `top`, `right`, `bottom`, `left`, `inset` and `z-index`, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow` and `cursor`. Anything else is an error, not silently skipped.
+- Images: `<img src="${t.cover}" alt="">` shows PNG and JPEG files, `src` is a path from the HTML file's directory or an absolute one. They are decoded on another thread and kept at the size they're shown in, so big photos in small boxes are cheap. A file that can't be shown prints why to stderr and leaves the `alt` text.
+- Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, `position` (`relative`, `absolute`, `fixed`) with `top`, `right`, `bottom`, `left`, `inset` and `z-index`, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow`, `object-fit` and `cursor`. Anything else is an error, not silently skipped.
 - `unui.start(win, work, arg, "loaded")` runs `work(arg)` in the background, the window stays responsive meanwhile. The result goes to the handler named `loaded`, as `ok(value)` or `err(message)`. If `work` returns a result itself, like the `try_` builtins do, it arrives as it is:
 
   ```unda
@@ -166,7 +167,7 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
   Background work shares nothing with the window: it gets copies of its argument and of the variables it uses, and changes to those stay in the background. It can't use the `unui` functions. Closing the window doesn't wait for it.
 - `unui.run` returns the last state once the window closes.
 
-Not there yet: images, grid, `position: sticky`, `z-index` on inline elements, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
+Not there yet: other image formats, images in backgrounds, `vertical-align`, grid, `position: sticky`, `z-index` on inline elements, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
 
 ## Memory safety
 
