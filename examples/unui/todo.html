@@ -1,0 +1,15 @@
+<h1>Todo</h1>
+<form onsubmit="add">
+  <input id="draft" u-model="draft" placeholder="What needs doing?">
+  <button class="main">Add</button>
+</form>
+
+<ul u-if="len(todos) > 0">
+  <li u-for="i, t in todos" u-key="t.id" class="${t.done}">
+    <span class="title" onclick="toggle(i)">${t.title}</span>
+    <button type="button" class="remove" onclick="remove(t.id)">&times;</button>
+  </li>
+</ul>
+<p u-else>Nothing to do.</p>
+
+<footer>${left(todos)} left of ${len(todos)}</footer>

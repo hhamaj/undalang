@@ -14,6 +14,9 @@ import (
 //go:embed runtime/unda_runtime.c
 var runtimeSource string
 
+//go:embed runtime/unda_unui.c
+var uiSource string
+
 var tagNames = map[string]string{
 	"INTEGER": "U_INT", "FLOAT": "U_FLOAT", "STRING": "U_STR", "BOOLEAN": "U_BOOL", "NIL": "U_NIL",
 	"ARRAY": "U_ARR", "MAP": "U_MAP", "FUNCTION": "U_FN", "BUILTIN": "U_BUILTIN", "MODULE": "U_MOD",
@@ -44,7 +47,14 @@ func GenerateC(prog *semantic.Program) (string, error) {
 	}
 
 	var out strings.Builder
+	ui := usesUnui(prog)
+	if ui {
+		out.WriteString("#define UNDA_UI 1\n")
+	}
 	out.WriteString(runtimeSource)
+	if ui {
+		out.WriteString(uiSource)
+	}
 	out.WriteString("\n/* ---------- generated program ---------- */\n\n")
 	for _, mod := range prog.Modules {
 		fmt.Fprintf(&out, "static const char u_file_%d[] = %s;\n", mod.ID, cString(mod.File))
@@ -57,6 +67,10 @@ func GenerateC(prog *semantic.Program) (string, error) {
 	out.WriteString(g.defs.String())
 	// static storage that can hold heap values is a GC root
 	out.WriteString("static void u_register_roots(void) {\n")
+	if ui {
+		// layouts and styles are found next to the program's source
+		fmt.Fprintf(&out, "    ui_dir = %s;\n", cString(prog.Main.Dir))
+	}
 	for _, mod := range prog.Modules {
 		fmt.Fprintf(&out, "    u_gc_add_root(mod_%d_slots, sizeof mod_%d_slots);\n", mod.ID, mod.ID)
 		if mod != prog.Main {
@@ -69,6 +83,19 @@ func GenerateC(prog *semantic.Program) (string, error) {
 	out.WriteString("}\n")
 	fmt.Fprintf(&out, "static UValue u_program_main(void) {\n    return mod_%d_body();\n}\n", prog.Main.ID)
 	return out.String(), nil
+}
+
+// usesUnui reports whether any module imports the unui module, which brings its
+// own C code and libraries
+func usesUnui(prog *semantic.Program) bool {
+	for _, mod := range prog.Modules {
+		for _, imp := range mod.Imports {
+			if imp.Std == "unui" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type gen struct {

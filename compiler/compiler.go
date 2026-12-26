@@ -4,6 +4,7 @@ package compiler
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -50,7 +51,15 @@ func Build(path string, opts Options) error {
 	if opts.Output == "" {
 		return nil
 	}
-	return CompileC(src, opts.Output, opts.CC, prog.Libraries...)
+	libs := prog.Libraries
+	if usesUnui(prog) {
+		flags, err := exec.Command("pkg-config", "--cflags", "--libs", "sdl3", "freetype2", "fontconfig").Output()
+		if err != nil {
+			return errors.New("the unui module needs pkg-config and the development files of SDL3, FreeType and fontconfig")
+		}
+		libs = append(strings.Fields(string(flags)), libs...)
+	}
+	return CompileC(src, opts.Output, opts.CC, libs...)
 }
 
 // CompileC writes src to a temp file and compiles it to output. libs are

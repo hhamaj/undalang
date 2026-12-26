@@ -1,0 +1,4 @@
+body { font-family: sans-serif; font-size: 14px }
+.tag { padding: 2px 6px; border: 1px solid; border-radius: 4px; margin: 0 3px } .big { font-size: 24px }
+.center { text-align: center } .row { display: flex; gap: 6px; align-items: center } .grow { flex: 1 } input { width: 100px }
+.lh { line-height: 2 }

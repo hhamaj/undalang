@@ -119,6 +119,44 @@ flowchart LR
     c --> out
 ```
 
+## Desktop apps
+
+> [!NOTE]
+> The `unui` module is a prototype. It runs on Linux, on Wayland through Xwayland, and draws on the CPU. It needs `pkg-config` and the development files of SDL3, FreeType and fontconfig.
+
+A window is an HTML file, a CSS file and a state. A handler gets the state and returns the next one, the screen follows:
+
+```html
+<div class="card">
+  <h1>${count}</h1>
+  <button onclick="add">Add one</button>
+</div>
+```
+
+```unda
+import "unui" as unui
+
+struct State { count: int }
+fn add(s: State) -> State { State(s.count + 1) }
+
+let win = unui.window("Counter", 360, 220)
+unui.load_layout(win, "counter.html")
+unui.load_style(win, "counter.css")
+unui.run(win, State(0), {"add": add})
+```
+
+```sh
+./unda run --native examples/unui/todo.unda
+```
+
+While the program runs, saving the HTML or CSS file updates the window and keeps the state. A mistake shows its position (`counter.css:10:3: colr is not supported, did you mean "color"?`) and the old screen stays.
+
+- Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
+- Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow` and `cursor`. Anything else is an error, not silently skipped.
+- `unui.run` returns the last state once the window closes.
+
+Not there yet: images, grid, positioning, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
+
 ## Memory safety
 
 Code written in Unda can't corrupt memory. This is what each kind of memory bug does instead:
@@ -591,6 +629,7 @@ Standard modules:
 - `process`: `args` (the program's arguments), `env`, `run`, `try_run`
 - `mem`: `alloc`, `free`, `size`, `get_`/`set_` for `i8`…`u64`, `f32`, `f64`, `cstring`
 - `bits`: `and`, `or`, `xor`, `not`, `shl`, `shr` (keeps the sign), `ushr` (fills with zeros), `count` (set bits), all on the 64 bits of an int
+- `unui`: `window`, `load_layout`, `load_style`, `run`, see [Desktop apps](#desktop-apps) (native only)
 - `os`: `exit`, `exists`, `is_dir`, `list_dir`, `mkdir`, `remove`, `cwd`, `getpid`, plus `try_list_dir`, `try_mkdir` and `try_remove`
 - `shell`: `run`, `try_run`
 

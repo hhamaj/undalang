@@ -82,8 +82,22 @@ static char **u_argv = NULL;
 #define U_MAX_DEPTH 10000
 #define U_LOC(f, l, c) (u_file = (f), u_line = (l), u_col = (c))
 
+/* the unui module sets this so a broken template doesn't end the program */
+static jmp_buf *u_panic_jmp = NULL;
+static char *u_panic_text = NULL;
+
 static void u_panic(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void u_panic(const char *fmt, ...) {
+    if (u_panic_jmp) {
+        char msg[1024];
+        int n = snprintf(msg, sizeof msg, "%s:%d:%d: ", u_file ? u_file : "", u_line, u_col);
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(msg + n, sizeof msg - (size_t)n, fmt, ap);
+        va_end(ap);
+        u_panic_text = strdup(msg);
+        longjmp(*u_panic_jmp, 1);
+    }
     fflush(stdout);
     fputs("runtime error: ", stderr);
     if (u_line > 0) {
@@ -140,7 +154,7 @@ typedef struct { size_t size; size_t mark; } UGcHeader;
 typedef struct { char *start; size_t size; } UGcRoot;
 
 static char **u_gc_blocks = NULL;
-static size_t u_gc_count = 0, u_gc_cap = 0;
+static size_t u_gc_count = 0, u_gc_cap = 0, u_gc_sorted = 0; /* the first u_gc_sorted blocks survived a collection and are in order */
 static char **u_gc_work = NULL;
 static size_t u_gc_work_len = 0, u_gc_work_cap = 0;
 static UGcRoot *u_gc_roots = NULL;
@@ -149,6 +163,7 @@ static size_t u_gc_allocated = 0, u_gc_threshold = (size_t)8 << 20, u_gc_min = (
 static char *u_stack_hi = NULL;
 static bool u_gc_enabled = false;
 static size_t u_gc_collections = 0;
+static int64_t u_gc_worst = 0; /* the longest collection in ns */
 
 static void u_gc_add_root(void *start, size_t size) {
     u_gc_roots = u_xrealloc(u_gc_roots, (u_gc_root_count + 1) * sizeof(UGcRoot));
@@ -160,6 +175,21 @@ static void u_gc_add_root(void *start, size_t size) {
 static int u_gc_cmp(const void *a, const void *b) {
     uintptr_t x = (uintptr_t)*(char *const *)a, y = (uintptr_t)*(char *const *)b;
     return x < y ? -1 : x > y;
+}
+
+/* sorts the blocks. most are in order already, so only the new ones get sorted
+ * and then merged in from the back */
+static void u_gc_sort(void) {
+    size_t old = u_gc_sorted, fresh = u_gc_count - old, to = u_gc_count;
+    qsort(u_gc_blocks + old, fresh, sizeof(char *), u_gc_cmp);
+    if (old == 0 || fresh == 0) return;
+    char **tail = u_xalloc(fresh * sizeof(char *));
+    memcpy(tail, u_gc_blocks + old, fresh * sizeof(char *));
+    while (fresh > 0) {
+        if (old > 0 && (uintptr_t)u_gc_blocks[old - 1] > (uintptr_t)tail[fresh - 1]) u_gc_blocks[--to] = u_gc_blocks[--old];
+        else u_gc_blocks[--to] = tail[--fresh];
+    }
+    free(tail);
 }
 
 /* returns the block that contains address w, blocks have to be sorted */
@@ -202,12 +232,19 @@ __attribute__((noinline)) static void u_gc_scan_stack(void) {
     u_gc_drain();
 }
 
+static int64_t u_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 __attribute__((noinline)) static void u_gc_collect(void) {
+    int64_t start = u_clock_ns();
     /* spill callee-saved registers so the stack scan can see them */
     __builtin_unwind_init();
     jmp_buf regs;
     setjmp(regs);
-    qsort(u_gc_blocks, u_gc_count, sizeof(char *), u_gc_cmp);
+    u_gc_sort();
     u_gc_scan_stack();
     for (size_t i = 0; i < u_gc_root_count; i++) {
         u_gc_mark_range(u_gc_roots[i].start, u_gc_roots[i].start + u_gc_roots[i].size);
@@ -225,10 +262,12 @@ __attribute__((noinline)) static void u_gc_collect(void) {
             free(h);
         }
     }
-    u_gc_count = kept;
+    u_gc_count = u_gc_sorted = kept;
     u_gc_allocated = 0;
     u_gc_threshold = live > u_gc_min ? live : u_gc_min;
     u_gc_collections++;
+    int64_t took = u_clock_ns() - start;
+    if (took > u_gc_worst) u_gc_worst = took;
 }
 
 static void *u_alloc(size_t n) {
@@ -3164,6 +3203,10 @@ static const UBuiltinDef u_os_defs[] = {
 static const UBuiltinDef u_shell_defs[] = {
     {"run", ush_run, "shell.run"}, {"try_run", ush_try_run, "shell.try_run"}, {NULL, NULL, NULL}};
 
+#ifdef UNDA_UI
+static const UBuiltinDef u_ui_defs[5]; /* unda_unui.c */
+#endif
+
 static UValue u_std_module(const char *name) {
     const UBuiltinDef *defs = NULL;
     if (!strcmp(name, "strings")) defs = u_strings_defs;
@@ -3177,6 +3220,9 @@ static UValue u_std_module(const char *name) {
     else if (!strcmp(name, "mem")) defs = u_mem_defs;
     else if (!strcmp(name, "bits")) defs = u_bits_defs;
     else if (!strcmp(name, "os")) defs = u_os_defs;
+#ifdef UNDA_UI
+    else if (!strcmp(name, "unui")) defs = u_ui_defs;
+#endif
     else u_panic("unknown standard module %s", name);
     int n = 0;
     while (defs[n].name) n++;
@@ -3251,7 +3297,7 @@ static void *u_main_thread(void *arg) {
     u_program_main();
     fflush(stdout);
     if (getenv("UNDA_GC_STATS"))
-        fprintf(stderr, "gc: %zu collections, %zu live blocks\n", u_gc_collections, u_gc_count);
+        fprintf(stderr, "gc: %zu collections, %zu live blocks, longest pause %.2f ms\n", u_gc_collections, u_gc_count, (double)u_gc_worst / 1e6);
     return NULL;
 }
 

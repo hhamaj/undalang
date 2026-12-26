@@ -1,0 +1,12 @@
+import "unui" as unui
+
+struct State { count: int }
+
+fn add(s: State) -> State { State(s.count + 1) }
+fn reset(s: State) -> State { State(0) }
+
+let win = unui.window("Counter", 360, 220)
+unui.load_layout(win, "counter.html")
+unui.load_style(win, "counter.css")
+let last = unui.run(win, State(0), {"add": add, "reset": reset})
+println("closed at", last.count)

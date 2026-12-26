@@ -1,0 +1,37 @@
+import "unui" as unui
+import "arrays" as arrays
+import "strings" as strings
+
+struct Todo { id: int, title: string, done: bool }
+struct State { todos: array[Todo], draft: string, next_id: int }
+
+fn add(s: State) -> State {
+    let title = strings.trim(s.draft)
+    if title == "" { return s }
+    let mut next = s
+    next.todos = arrays.append(next.todos, Todo(s.next_id, title, false))
+    next.next_id = s.next_id + 1
+    next.draft = ""
+    next
+}
+
+fn toggle(s: State, i: int) -> State {
+    let mut next = s
+    next.todos[i].done = !s.todos[i].done
+    next
+}
+
+fn remove(s: State, id: int) -> State {
+    let mut next = s
+    next.todos = arrays.filter(s.todos, fn(t) { t.id != id })
+    next
+}
+
+fn left(todos: array[Todo]) -> int { len(arrays.filter(todos, fn(t) { !t.done })) }
+
+let start = State([Todo(1, "Write a UI library", false), Todo(2, "Pick a name", true)], "", 3)
+
+let win = unui.window("Todo", 420, 520)
+unui.load_layout(win, "todo.html")
+unui.load_style(win, "todo.css")
+unui.run(win, start, {"add": add, "toggle": toggle, "remove": remove, "left": left})

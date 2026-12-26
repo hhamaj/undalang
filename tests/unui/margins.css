@@ -1,0 +1,8 @@
+.a { margin: 12px 5px 20px; background: #eee }
+.b { height: 20px; margin: 30px 0 10px }
+.c { height: 10px; margin-top: 25px; width: 50% }
+.empty { margin: 40px 0 15px }
+.pad { padding: 4px 6px; border: 2px solid red }
+.neg { height: 30px; margin-bottom: -10px }
+.auto { width: 100px; height: 12px; margin: 3px auto; padding: 5px; border: 1px solid }
+.clip { overflow: hidden; margin-top: 8px }

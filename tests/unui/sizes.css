@@ -1,0 +1,9 @@
+:root { font-size: 10px; --gap: 12px; --box: var(--gap) }
+#vars { padding: var(--box) var(--missing, 6px) } .em { font-size: 2em; padding: 0.5em } .rem { height: 3rem; width: 4em }
+.pct { width: 300px; height: 80px; padding: 10px } .q { width: 25%; height: 50%; margin-left: 10%; padding-top: 5% }
+.border { box-sizing: border-box; width: 200px; height: 40px; padding: 10px; border: 4px solid }
+.content { width: 200px; height: 40px; padding: 10px; border: 4px solid }
+.inline { width: 150px; font-size: 0; line-height: 0 } .ib { display: inline-block; width: 60px; height: 20px; margin: 2px } .two { height: 35px }
+.li { height: 11px }
+.fit { display: flex; flex-direction: column; align-items: flex-start } .shrink { padding: 5px } .fixed { width: 77px; height: 9px }
+.minmax { width: 10vw; min-width: 90px; max-height: 5vh; height: 100px }

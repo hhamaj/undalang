@@ -1,0 +1,10 @@
+.row { display: flex; gap: 7px; padding: 5px; margin-bottom: 6px; border: 1px solid; min-height: 40px }
+.x { width: 40px; height: 20px } .y { flex: 1; min-width: 10px } .z { flex: 2 1 30px; padding: 3px }
+.between { justify-content: space-between; align-items: center; height: 60px }
+.mid { flex: none; width: 50px; height: 10px } .end { flex: none; width: 20px; height: 15px; align-self: flex-end }
+.big { width: 300px; height: 10px } .rigid { flex-shrink: 0 } .low { flex-shrink: 0.5; min-width: 120px }
+.around { justify-content: space-around } .evenly { justify-content: space-evenly; align-items: flex-end }
+.push { margin-left: auto }
+.half { width: 50%; height: 5px } .grow2 { flex-grow: 2; height: 5px } .max { max-width: 60px } .grow1 { flex-grow: 1; height: 5px }
+.wrap { display: flex; flex-wrap: wrap; gap: 4px 9px; width: 260px }
+.t { width: 80px; height: 15px } .tall { height: 33px }
