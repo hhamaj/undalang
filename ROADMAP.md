@@ -299,7 +299,7 @@ Steps, in order:
 7. typed arrays and structs as plain C: `array[int]` is an `int64_t` array, a struct with typed fields a C struct. less memory, less for the GC to scan, and the rest of the way to C for data
 8. C libraries: `extern` declarations generated from a header, and HTTP and SQLite as modules
 9. compile the C runtime once and link it, it's most of the 0.5 s a build takes now, and a program with `unui` takes 3 s. enums for event kinds
-10. the library itself: checked templates (`unda check` reads the HTML and reports unknown names), templates, styles and images embedded by `unda build` ✅, text shaping and IME, accessibility, themes, an inspector, drawing on Wayland without Xwayland, and on the GPU if measurements ask for it
+10. the library itself: checked templates (`unda check` reads the HTML and reports unknown names), templates, styles and images embedded by `unda build` ✅, selecting and copying text ✅, text shaping and IME, accessibility, themes, an inspector, drawing on Wayland without Xwayland, and on the GPU if measurements ask for it
 11. the app from step 6 in GPUI. compare build time, frame time, memory, binary size and lines of code
 
 What we don't try to win: code that lays out memory by hand and counts microseconds, and the size of crates.io.

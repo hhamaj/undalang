@@ -4,6 +4,7 @@ body {
   box-sizing: border-box;
   margin: 0;
   height: 100vh;
+  user-select: none;
   display: flex;
   flex-direction: column;
   border: 1px solid #45455a;

@@ -18,6 +18,7 @@
 #include FT_OUTLINE_H
 #include <png.h>
 #include <jpeglib.h>
+#include <ctype.h>
 
 /* arenas */
 
@@ -503,7 +504,7 @@ typedef enum {
     P_WIDTH, P_HEIGHT, P_MINW, P_MINH, P_MAXW, P_MAXH, P_MARGIN, P_MARGIN_END = P_MARGIN + 3, P_PADDING, P_PADDING_END = P_PADDING + 3,
     P_BWIDTH, P_BWIDTH_END = P_BWIDTH + 3, P_BSTYLE, P_BSTYLE_END = P_BSTYLE + 3, P_BCOLOR, P_BCOLOR_END = P_BCOLOR + 3,
     P_RADIUS, P_BG, P_COLOR, P_SIZE, P_WEIGHT, P_FAMILY, P_LINE, P_TALIGN, P_DECOR, P_OX, P_OY, P_SIZING, P_CURSOR, P_LIST,
-    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX, P_FIT, P_CONTENT
+    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX, P_FIT, P_CONTENT, P_SELECT
 } UiProp;
 
 typedef enum { K_BLOCK, K_FLEX, K_INLINE, K_INLINE_BLOCK, K_LIST_ITEM, K_NONE, K_ROW, K_COLUMN, K_NOWRAP, K_WRAP, K_START, K_END,
@@ -545,6 +546,7 @@ static const UiPropDef ui_props[] = {
     {"text-align", P_TALIGN, 0, KW(K_LEFT) | KW(K_RIGHT) | KW(K_CENTER)}, {"text-decoration", P_DECOR, 0, KW(K_NONE) | KW(K_UNDERLINE) | KW(K_THROUGH)},
     {"overflow-x", P_OX, 0, UI_OVERFLOWS}, {"overflow-y", P_OY, 0, UI_OVERFLOWS},
     {"box-sizing", P_SIZING, 0, KW(K_CONTENT) | KW(K_BORDER)}, {"cursor", P_CURSOR, 0, KW(K_AUTO) | KW(K_DEFAULT) | KW(K_POINTER) | KW(K_TEXT)},
+    {"user-select", P_SELECT, 0, KW(K_AUTO) | KW(K_NONE) | KW(K_TEXT)},
     {"list-style-type", P_LIST, 0, KW(K_NONE) | KW(K_DISC)},
     {"position", P_POSITION, 0, KW(K_STATIC) | KW(K_RELATIVE) | KW(K_ABSOLUTE) | KW(K_FIXED)},
     {"top", P_INSET, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"right", P_INSET + 1, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
@@ -903,7 +905,7 @@ typedef struct {
     /* inherited */
     uint32_t color;
     float size;
-    int weight, talign, decor, list, cursor;
+    int weight, talign, decor, list, cursor, select;
     const char *family;
     UiLen line; /* L_AUTO normal, L_NUM times the font size, L_PX */
     /* not inherited */
@@ -920,8 +922,10 @@ typedef struct {
 
 typedef struct UiEl UiEl;
 typedef enum { I_WORD, I_ATOM, I_OPEN, I_CLOSE, I_BREAK, I_OUT } UiItemKind; /* I_OUT: a mark where an absolute box would be */
-/* a piece of a line. brk: a line may end before it, space: the gap there */
-typedef struct { UiItemKind kind; UiEl *el; const char *s; int n; float w, space; bool brk; float x, y; } UiItem;
+/* a piece of a line. brk: a line may end before it, space: the gap there.
+ * y is the baseline, the line reaches from above it to below it. the bytes
+ * from a to b are selected, more: and so is what comes after the word */
+typedef struct { UiItemKind kind; UiEl *el; const char *s; int n; float w, space; bool brk, more; float x, y, above, below; int a, b; } UiItem;
 typedef struct { UiEl *el; float x, y, w, h; } UiFrag;
 typedef struct { float pos, neg; } UiMargin;
 
@@ -933,6 +937,7 @@ struct UiEl {
     struct UiImage *img; /* NULL when it cannot be shown, then its alt text is a child */
     const struct UiKeep *rows; /* stands in for the rows of this list that weren't built, room high */
     float room;
+    int row, nrows; /* the first of those rows and how many */
     UiLen size[2]; /* the width and height attributes, which any style overrides */
     UiEnv *env;
     uint64_t key;
@@ -962,11 +967,18 @@ typedef struct { uint64_t key; int x, y, w, h, left, top; float adv; } UiSprite;
 #define UI_ATLAS 1024
 #define UI_SPRITES 16384
 
+/* what was in an input before a change */
+typedef struct UiUndo { struct UiUndo *next; int caret, anchor; char text[]; } UiUndo;
+
 typedef struct UiKeep {
     struct UiKeep *next;
     uint64_t key;
     float scroll;
-    int caret;
+    int caret, anchor; /* what's between them is selected */
+    float shift; /* how far the text of an input is scrolled */
+    UiUndo *undo[2]; /* and redo */
+    uint64_t now; /* the text the last change left. a handler that sets another one ends the history */
+    enum { E_OTHER, E_TYPE, E_DELETE } last; /* typing goes on as one change until the caret is moved */
     /* a u-virtual list as the last layout measured it: lines of cols rows, pitch
      * apart. top is where the first one starts in the box that scrolls */
     uint64_t scroller;
@@ -1005,6 +1017,16 @@ typedef struct {
     bool again; /* one of them needs other rows than it has */
     uint64_t dragged; /* the element whose scroll bar the mouse holds, drag_at from the top of its thumb */
     float drag_at;
+    /* the ends of the text selected outside of inputs, where the mouse went
+     * down and where it is now. key is the text node or UI_START or UI_END, list
+     * and row are where to find it while u-virtual doesn't build it.
+     * selecting: 1 while the mouse is down, 2 in an input, 3 after a double click */
+    struct { uint64_t key; int at; uint64_t list; int row; } sel[2];
+    int selecting;
+    uint64_t select_box; /* what scrolls when the mouse leaves it */
+    double select_tick;
+    bool outside; /* the mouse left while its button is down, see ui_follow_outside */
+    bool copying; /* build the selected rows of u-virtual lists too */
     UiEl *wants_focus; /* the first element with autofocus */
     char *show; /* unui.scroll_to: the element around the row, and where it was called */
     int64_t show_row;
@@ -1666,10 +1688,12 @@ static void ui_rows(const UiKeep *k, int n, float scroll, int extra, int *from, 
 
 /* an empty box as high as rows that weren't built, with their margins.
  * shortcut: positions are floats, so rows get shaky past some 10 million pixels */
-static void ui_room(UiEl *parent, const UiKeep *k, int rows) {
+static void ui_room(UiEl *parent, const UiKeep *k, int row, int rows) {
     if (!rows || k->pitch <= 0) return;
     UiEl *e = ui_append(parent, NULL);
     e->rows = k;
+    e->row = row;
+    e->nrows = rows;
     e->room = fmaxf(0, (float)((rows + k->cols - 1) / k->cols - 1) * k->pitch + k->rowh);
 }
 
@@ -1734,9 +1758,16 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
             list->keep = ui_keep(key, true);
             const UiKeep *s = ui_keep(list->keep->scroller, false);
             ui_rows(list->keep, list->n, s ? s->scroll : 0, 1, &list->from, &list->to);
+            if (ui->copying) {
+                /* every row that's selected */
+                int a = ui->sel[0].list == key ? ui->sel[0].row : -1, b = ui->sel[1].list == key ? ui->sel[1].row : -1;
+                bool both = a >= 0 && b >= 0 && a < list->n && b < list->n;
+                list->from = both ? (a < b ? a : b) : 0;
+                list->to = both ? (a < b ? b : a) + 1 : list->n;
+            }
             from = (size_t)list->from;
             to = (size_t)list->to;
-            ui_room(parent, list->keep, list->from);
+            ui_room(parent, list->keep, 0, list->from);
         }
         for (size_t i = from; i < to; i++) {
             UiEnv *inner = ui_new(&ui->frame_mem, sizeof *inner);
@@ -1756,7 +1787,7 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
             ui_build_one(parent, t, inner, k);
             if (list && i == from) list->first = parent->last;
         }
-        if (list && list->keep) ui_room(parent, list->keep, list->n - list->to);
+        if (list && list->keep) ui_room(parent, list->keep, list->to, list->n - list->to);
     }
 }
 
@@ -1792,10 +1823,10 @@ static void ui_inherit(UiStyle *st, const UiStyle *parent) {
     memset(st, 0, sizeof *st);
     if (parent) {
         st->color = parent->color; st->size = parent->size; st->weight = parent->weight; st->talign = parent->talign;
-        st->decor = parent->decor; st->list = parent->list; st->cursor = parent->cursor; st->family = parent->family; st->line = parent->line;
+        st->decor = parent->decor; st->list = parent->list; st->cursor = parent->cursor; st->select = parent->select; st->family = parent->family; st->line = parent->line;
     } else {
         st->color = 0xff; st->size = 16; st->weight = 400; st->talign = K_LEFT; st->decor = K_NONE; st->list = K_DISC;
-        st->cursor = K_AUTO; st->family = "serif"; st->line.unit = L_AUTO;
+        st->cursor = st->select = K_AUTO; st->family = "serif"; st->line.unit = L_AUTO;
     }
     st->display = K_INLINE; st->dir = K_ROW; st->wrap = K_NOWRAP; st->justify = K_START; st->align = K_STRETCH; st->self = K_AUTO;
     st->ox = st->oy = K_VISIBLE; st->sizing = K_CONTENT; st->shrink = 1;
@@ -1863,6 +1894,7 @@ static void ui_apply(UiStyle *st, const UiStyle *parent, const UiDecl *d) {
     case P_OY: st->oy = d->kw; break;
     case P_SIZING: st->sizing = d->kw; break;
     case P_CURSOR: st->cursor = d->kw; break;
+    case P_SELECT: if (d->kw != K_AUTO) st->select = d->kw; break; /* auto is what the parent has */
     case P_LIST: st->list = d->kw; break;
     default: break;
     }
@@ -2283,6 +2315,8 @@ static float ui_lines(UiEl *e, float cw, float ch) {
             if (k > real) x += it->space;
             it->x = x;
             it->y = base;
+            it->above = above;
+            it->below = below;
             if (it->kind == I_ATOM) {
                 it->el->x = x + it->el->mar[3];
                 it->el->y = base - ui_baseline(it->el);
@@ -2940,13 +2974,14 @@ static void ui_draw_box(const UiStyle *st, float x, float y, float w, float h) {
     ui_rect(x1 - b[1], y0 + b[0], b[1], y1 - y0 - b[0] - b[2], st->bcolor[1]);
 }
 
-static void ui_draw_text(const UiStyle *st, const char *t, int n, float x, float base, float w) {
+/* the characters from a to b are selected, that's only their color here */
+static void ui_draw_text(const UiStyle *st, const char *t, int n, float x, float base, float w, int a, int b) {
     float s = ui->scale, pen = x * s, y = roundf(base * s);
     UiFace *f = ui_font(st);
     for (int i = 0, size; i < n; i += size) {
         float at = floorf(pen * 4 + 0.5f) / 4, px = floorf(at);
         const UiSprite *g = ui_glyph(f, st->size, u_utf8_decode((const unsigned char *)t + i, (size_t)(n - i), &size), (int)((at - px) * 4));
-        if (g->w) ui_quad(px + (float)g->left, y - (float)g->top, (float)g->w, (float)g->h, (float)g->x, (float)g->y, (float)(g->x + g->w), (float)(g->y + g->h), st->color);
+        if (g->w) ui_quad(px + (float)g->left, y - (float)g->top, (float)g->w, (float)g->h, (float)g->x, (float)g->y, (float)(g->x + g->w), (float)(g->y + g->h), i >= a && i < b ? 0xffffffff : st->color);
         pen += g->adv * s;
     }
     if (st->decor != K_NONE) {
@@ -2986,6 +3021,340 @@ static void ui_draw_image(UiEl *e, const SDL_Rect *clip) {
     ui_flush();
     SDL_RenderTexture(ui->ren, tex, NULL, &(SDL_FRect){(float)x0, (float)y0, (float)w, (float)h});
 }
+
+static UiEl *ui_hit(UiEl *e, float x, float y);
+static UiEl *ui_find(UiEl *e, uint64_t key);
+static UiEl *ui_scroller(const UiEl *e);
+static float ui_max_scroll(const UiEl *e);
+static void ui_rebuild(void);
+static double ui_now(void);
+
+/*
+ * selecting text. in an input it's between the caret and the anchor of its
+ * UiKeep. outside of inputs both ends are a text node and an offset in it, so
+ * they survive new layouts, and every frame marks the words between them
+ */
+
+static bool ui_word_char(uint32_t c) {
+    return c == '_' || (c < 128 ? isalnum((int)c) : !((c >= 0xA0 && c < 0xC0) || (c >= 0x2000 && c < 0x2070) || (c >= 0x3000 && c < 0x3040)));
+}
+
+/* the end of the word, the sign or the spaces that start at i, split like
+ * Chromium does: don't and 3.14 are one word, a-b is three */
+static int ui_segment(const char *s, int len, int i) {
+    int size;
+    if (ui_space(s[i])) { while (i < len && ui_space(s[i])) i++; return i; }
+    if (!ui_word_char(u_utf8_decode((const unsigned char *)s + i, (size_t)(len - i), &size))) return i + size;
+    for (i += size; i < len; i += size) {
+        if (ui_word_char(u_utf8_decode((const unsigned char *)s + i, (size_t)(len - i), &size))) continue;
+        unsigned char before = (unsigned char)s[i - 1], after = i + 1 < len ? (unsigned char)s[i + 1] : ' ';
+        bool digits = isdigit(before) && isdigit(after), letters = (isalpha(before) || before > 127) && (isalpha(after) || after > 127);
+        if (!((s[i] == '.' || s[i] == '\'') && (digits || letters)) && !(s[i] == ',' && digits)) break;
+    }
+    return i;
+}
+
+static int ui_word_left(const char *s, int at) {
+    int last = 0;
+    for (int i = 0; i < at; i = ui_segment(s, at, i)) if (!ui_space(s[i])) last = i;
+    return last;
+}
+
+static int ui_word_right(const char *s, int len, int at) {
+    while (at < len && ui_space(s[at])) at++;
+    return at < len ? ui_segment(s, len, at) : len;
+}
+
+/* the word a double click at an offset selects */
+static void ui_word_at(const char *s, int at, int *from, int *to) {
+    int len = (int)strlen(s);
+    if (at > 0 && (at >= len || ui_space(s[at]))) at--;
+    for (*from = *to = 0; *to < len && *to <= at;) { *from = *to; *to = ui_segment(s, len, *from); }
+}
+
+/* the offset closest to x, which counts from the start of the text */
+static int ui_offset(const UiStyle *st, const char *s, int n, float x) {
+    UiFace *f = ui_font(st);
+    float pen = 0;
+    for (int i = 0, size; i < n; i += size) {
+        float adv = ui_glyph(f, st->size, u_utf8_decode((const unsigned char *)s + i, (size_t)(n - i), &size), 0)->adv;
+        if (x < pen + adv / 2) return i;
+        pen += adv;
+    }
+    return n;
+}
+
+static void ui_caret(uint64_t key, int at) {
+    UiKeep *k = ui_keep(key, true);
+    k->caret = k->anchor = at;
+    k->last = E_OTHER;
+}
+
+/* the selection of an input. its text may have changed since */
+static UiKeep *ui_selected(const UiEl *e, int *from, int *to) {
+    UiKeep *k = ui_keep(e->key, true);
+    int len = (int)strlen(e->value), *ends[2] = {&k->caret, &k->anchor};
+    for (int i = 0; i < 2; i++) {
+        if (*ends[i] > len) *ends[i] = len;
+        while (*ends[i] > 0 && ((unsigned char)e->value[*ends[i]] & 0xC0) == 0x80) --*ends[i];
+    }
+    *from = k->caret < k->anchor ? k->caret : k->anchor;
+    *to = k->caret < k->anchor ? k->anchor : k->caret;
+    return k;
+}
+
+/* the alt text of an image has no key, it stands in for a picture */
+static bool ui_selectable(const UiItem *it) { return it->kind == I_WORD && it->el->key && it->el->st.select != K_NONE; }
+
+typedef struct { const UiItem *it; float x, dx, dy; } UiNear; /* x is where the word starts in the window */
+
+/* finds the word closest to a window position, first by line */
+static void ui_near(UiEl *e, float x, float y, UiNear *n) {
+    if (e->st.display == K_NONE) return;
+    if (!e->lines) { for (UiEl *c = e->first; c; c = c->next) ui_near(c, x, y, n); return; }
+    SDL_Rect clip = ui_visible(e), in = ui_inside(e);
+    if (e->parent && e->st.oy != K_VISIBLE && !SDL_GetRectIntersection(&clip, &in, &clip)) clip.h = 0;
+    float oy = e->ay - ui_scroll(e), top = (float)clip.y / ui->scale, bottom = (float)(clip.y + clip.h) / ui->scale;
+    for (int i = 0; i < e->nitems; i++) {
+        const UiItem *it = &e->items[i];
+        if (it->kind == I_ATOM || it->kind == I_OUT) ui_near(it->el, x, y, n);
+        float from = oy + it->y - it->above, to = oy + it->y + it->below, left = e->ax + it->x;
+        if (!ui_selectable(it) || to <= top || from >= bottom) continue;
+        float dy = y < from ? from - y : y >= to ? y - to : 0, dx = x < left ? left - x : x > left + it->w ? x - left - it->w : 0;
+        if (!n->it || dy < n->dy || (dy == n->dy && dx < n->dx)) *n = (UiNear){it, left, dx, dy};
+    }
+}
+
+/* the word the mouse means: the closest one in the smallest element around it
+ * that has any */
+static UiNear ui_near_mouse(void) {
+    float x = fmaxf(0, fminf(ui->vw - 1, ui->mx)), y = fmaxf(0, fminf(ui->vh - 1, ui->my));
+    UiNear n = {0};
+    UiEl *e = ui_hit(ui->root, x, y);
+    for (e = e ? e : ui->root; e && !n.it; e = e->parent) ui_near(e, x, y, &n);
+    return n;
+}
+
+/* the first and the last word in e */
+static void ui_ends(const UiEl *e, const UiItem *ends[2]) {
+    if (e->st.display == K_NONE) return;
+    if (!e->lines) for (const UiEl *c = e->first; c; c = c->next) ui_ends(c, ends);
+    else for (int i = 0; i < e->nitems; i++) {
+        const UiItem *it = &e->items[i];
+        if (it->kind == I_ATOM || it->kind == I_OUT) ui_ends(it->el, ends);
+        if (!ui_selectable(it)) continue;
+        if (!ends[0]) ends[0] = it;
+        ends[1] = it;
+    }
+}
+
+static void ui_select_block(const UiEl *e) {
+    const UiItem *ends[2] = {0};
+    ui_ends(e, ends);
+    for (int i = 0; i < 2 && ends[0]; i++) {
+        ui->sel[i].key = ends[i]->el->key;
+        ui->sel[i].at = (int)(ends[i]->s - ends[i]->el->text) + (i ? ends[i]->n : 0);
+    }
+    ui->dirty = true;
+}
+
+#define UI_START 1 /* before all text and after it, for Ctrl+A. no text node has these keys */
+#define UI_END 2
+
+/* missing: some of the selected rows aren't built */
+typedef struct { int ends, lines; bool passed[2], space, missing; USb *out; } UiMark;
+
+/* marks the selected words in document order. with out it collects them too,
+ * elements that aren't inline start and end a line there */
+static void ui_mark(UiEl *e, UiMark *m, bool inside_line) {
+    if (e->rows) {
+        m->missing |= m->ends == 1;
+        for (int k = 0; k < 2; k++) {
+            if (m->passed[k] || ui->sel[k].list != e->rows->key || ui->sel[k].row < e->row || ui->sel[k].row >= e->row + e->nrows) continue;
+            m->passed[k] = m->missing = true;
+            m->ends++;
+        }
+        return;
+    }
+    if (e->st.display == K_NONE) return;
+    if (!inside_line && !m->lines) m->lines = 1;
+    if (!e->lines) for (UiEl *c = e->first; c; c = c->next) ui_mark(c, m, false);
+    else for (int i = 0; i < e->nitems; i++) {
+        UiItem *it = &e->items[i];
+        if (it->space > 0) m->space = true;
+        if (it->kind == I_BREAK) m->lines++;
+        if (it->kind == I_ATOM || it->kind == I_OUT) ui_mark(it->el, m, it->kind == I_ATOM);
+        if (it->kind != I_WORD) continue;
+        int from = m->ends == 1 ? 0 : -1, to = it->n, off = (int)(it->s - it->el->text);
+        for (int k = 0; k < 2; k++) {
+            if (m->passed[k] || ui->sel[k].key != it->el->key || ui->sel[k].at > off + it->n) continue;
+            int at = ui->sel[k].at > off ? ui->sel[k].at - off : 0;
+            m->passed[k] = true;
+            if (m->ends++ == 0) from = at;
+            else { to = at > from ? at : from; from = at < from ? at : from; }
+        }
+        bool on = from >= 0 && ui_selectable(it);
+        it->a = on ? from : 0;
+        it->b = on ? to : 0;
+        it->more = m->ends == 1;
+        if (it->a >= it->b) continue;
+        if (m->out) {
+            if (m->out->len) while (m->lines > 0) { sb_putc(m->out, '\n'); m->lines--; m->space = false; }
+            if (m->out->len && m->space) sb_putc(m->out, ' ');
+            sb_putn(m->out, it->s + it->a, (size_t)(it->b - it->a));
+        }
+        m->lines = 0;
+        m->space = false;
+    }
+    /* Chromium leaves an empty line below paragraphs with a margin */
+    int lines = ui_is(e, "p") && e->mar[2] * 2 >= e->st.size ? 2 : 1;
+    if (!inside_line && m->lines < lines) m->lines = lines;
+}
+
+static const UiEl *ui_text_node(const UiEl *e, uint64_t key) {
+    if (!e->tag && e->text && e->key == key) return e;
+    for (const UiEl *c = e->first; c; c = c->next) { const UiEl *t = ui_text_node(c, key); if (t) return t; }
+    return NULL;
+}
+
+/* remembers which row of a u-virtual list an end is in
+ * shortcut: only the closest list, one inside another loses the end when both scroll away */
+static void ui_find_row(int end, const UiEl *text) {
+    ui->sel[end].list = 0;
+    for (const UiEl *e = text; e; e = e->parent)
+        for (const UiList *l = ui->lists; l; l = l->next) {
+            if (!l->keep || l->parent != e->parent) continue;
+            int i = l->from;
+            for (const UiEl *row = l->first; row && i < l->to; row = row->next, i++) {
+                if (row != e) continue;
+                ui->sel[end].list = l->keep->key;
+                ui->sel[end].row = i;
+                return;
+            }
+        }
+}
+
+static bool ui_mark_selection(USb *out) {
+    UiMark m = {.out = out};
+    for (int k = 0; k < 2; k++) {
+        if (ui->sel[k].key == UI_START) { m.passed[k] = true; m.ends++; }
+        const UiEl *e = ui_text_node(ui->root, ui->sel[k].key);
+        if (!e) continue;
+        ui_find_row(k, e);
+        int len = (int)strlen(e->text);
+        while (len > 0 && ui_space(e->text[len - 1])) len--;
+        if (ui->sel[k].at > len) ui->sel[k].at = len;
+    }
+    ui_mark(ui->root, &m, false);
+    for (int k = 0; k < 2; k++) if (ui->sel[k].key == UI_END) m.ends++;
+    if (m.ends == 2) return !m.missing;
+    /* the text one of the ends was in is gone */
+    ui->sel[0].key = ui->sel[1].key = 0;
+    ui_mark(ui->root, &(UiMark){0}, false);
+    return true;
+}
+
+/* the selected text, or NULL. the caller frees it. elements found before this
+ * may be gone after it */
+static char *ui_selection(void) {
+    USb sb = {0};
+    UiEl *e = ui_find(ui->root, ui->focus);
+    if (e && ui_is(e, "input")) {
+        int from, to;
+        ui_selected(e, &from, &to);
+        if (from < to) sb_putn(&sb, e->value + from, (size_t)(to - from));
+    } else if (ui->sel[0].key && !ui_mark_selection(&sb)) {
+        sb.len = 0;
+        ui->copying = true;
+        ui_rebuild();
+        if (ui->sel[0].key) ui_mark_selection(&sb);
+        ui->copying = false;
+        ui_rebuild();
+        ui->dirty = true;
+    }
+    if (sb.len) return sb.buf;
+    free(sb.buf);
+    return NULL;
+}
+
+/* Linux pastes the last selection with the middle button */
+static void ui_copy_primary(void) {
+    char *text = ui_selection();
+    if (text) SDL_SetPrimarySelectionText(text);
+    free(text);
+}
+
+/* follows the mouse with the end of the selection */
+static void ui_select_to_mouse(void) {
+    if (ui->selecting == 2) {
+        UiEl *e = ui_find(ui->root, ui->focus);
+        if (!e || !ui_is(e, "input")) return;
+        UiKeep *k = ui_keep(e->key, true);
+        k->caret = ui_offset(&e->st, e->value, (int)strlen(e->value), ui->mx - e->ax - e->pad[3] - e->st.bw[3] + k->shift);
+    } else {
+        UiNear n = ui_near_mouse();
+        if (!n.it) return;
+        ui->sel[1].key = n.it->el->key;
+        ui->sel[1].at = (int)(n.it->s - n.it->el->text) + ui_offset(&n.it->el->st, n.it->s, n.it->n, ui->mx - n.x);
+    }
+    ui->dirty = true;
+}
+
+/* scrolls while the mouse is held close to an edge or outside. a frame moves by
+ * how far it is past the last 20 pixels, like in Chromium, but not by more than 40 */
+static void ui_select_scroll(void) {
+    double now = ui_now();
+    if (now - ui->select_tick < 16) return;
+    ui->select_tick = now;
+    UiEl *e = ui_find(ui->root, ui->selecting == 2 ? ui->focus : ui->select_box);
+    if (ui->selecting == 2) { if (e && (ui->mx < e->ax || ui->mx > e->ax + e->w)) ui_select_to_mouse(); return; }
+    for (; e; e = ui_scroller(e)) {
+        float top = e->parent ? e->ay : 0, bottom = e->parent ? e->ay + e->h : ui->vh, at = ui_scroll(e);
+        top = fmaxf(top, 0) + 20;
+        bottom = fminf(bottom, ui->vh) - 20;
+        float by = ui->my < top ? fmaxf(-40, ui->my - top) : ui->my > bottom ? fminf(40, ui->my - bottom) : 0;
+        float next = fmaxf(0, fminf(ui_max_scroll(e), at + by));
+        if (next == at) continue;
+        ui_keep(e->key, true)->scroll = next;
+        ui->dirty = ui->moved = true;
+        return;
+    }
+}
+
+/* the mouse went down on e, which has the focus if it's an input */
+static void ui_select_start(UiEl *e, int clicks, bool extend) {
+    ui->selecting = 0;
+    if (e && ui_is(e, "input") && ui->focus == e->key) {
+        ui->selecting = 2;
+        ui_select_to_mouse();
+        UiKeep *k = ui_keep(e->key, true);
+        k->last = E_OTHER;
+        if (!extend) k->anchor = k->caret;
+        if (clicks == 2) ui_word_at(e->value, k->caret, &k->anchor, &k->caret);
+        if (clicks > 2) { k->anchor = 0; k->caret = (int)strlen(e->value); }
+        ui->sel[0].key = ui->sel[1].key = 0;
+    } else {
+        for (UiEl *p = e; p; p = p->parent) if (ui_is(p, "input") || ui_is(p, "button")) return;
+        if (e && e->st.select == K_NONE) return;
+        ui->selecting = 1;
+        UiEl *box = e ? ui_scrolls(e) ? e : ui_scroller(e) : NULL;
+        ui->select_box = box ? box->key : ui->root->key;
+        extend = extend && ui->sel[0].key;
+        ui_select_to_mouse();
+        if (!extend) ui->sel[0] = ui->sel[1];
+        UiNear n = ui_near_mouse();
+        if (n.it && clicks == 2) ui_word_at(n.it->el->text, ui->sel[1].at, &ui->sel[0].at, &ui->sel[1].at);
+        if (n.it && clicks > 2) {
+            e = n.it->el;
+            while (e->parent && !e->nitems) e = e->parent;
+            ui_select_block(e);
+        }
+    }
+    if (clicks > 1) ui->selecting = 3; /* shortcut: dragging on doesn't select word by word */
+}
+
+/* what Chromium puts behind selected text */
+#define UI_SELECTED 0x0041c5cc
 
 static void ui_paint(UiEl *e, SDL_Rect clip);
 
@@ -3039,16 +3408,29 @@ static void ui_paint_flow(UiEl *e, SDL_Rect clip, const UiLayers *layers) {
         if (empty) st.color = 0x757575ff;
         float x = e->ax + e->pad[3] + e->st.bw[3], room = e->w - ui_hedge(e), asc, desc, above, below;
         UiKeep *k = focus ? ui_keep(e->key, true) : NULL;
-        int len = (int)strlen(e->value);
-        if (k && k->caret > len) k->caret = len;
-        float caret = k ? ui_width(&st, e->value, k->caret) : 0, shift = fmaxf(0, caret - room + 2);
+        int from = 0, to = 0;
+        float caret = 0, shift = 0;
+        if (k) {
+            ui_selected(e, &from, &to);
+            caret = ui_width(&st, e->value, k->caret);
+            /* scrolls no further than it takes to see the caret */
+            k->shift = fminf(k->shift, fmaxf(0, ui_width(&st, e->value, (int)strlen(e->value)) - room + 2));
+            shift = k->shift = fmaxf(fminf(k->shift, caret), caret - room + 2);
+        }
         SDL_Rect r = {(int)(x * s), (int)(e->ay * s), (int)ceilf(room * s), (int)(e->h * s)}, inner;
         if (SDL_GetRectIntersection(&r, &clip, &inner)) {
             ui_clip(&inner);
-            ui_draw_text(&st, t, (int)strlen(t), x - shift, e->ay + e->base, 0);
             ui_metrics(&st, &asc, &desc, &above, &below);
-            if (k) {
+            if (from < to) {
+                float left = roundf((x - shift + ui_width(&st, t, from)) * s), right = roundf((x - shift + ui_width(&st, t, to)) * s);
+                float top = roundf((e->ay + e->base - above) * s);
+                ui_rect(left, top, right - left, roundf((e->ay + e->base + below) * s) - top, UI_SELECTED);
+            }
+            ui_draw_text(&st, t, (int)strlen(t), x - shift, e->ay + e->base, 0, from, to);
+            if (k && from == to) {
                 ui_rect(roundf((x + caret - shift) * s), roundf((e->ay + e->base - asc) * s), fmaxf(1, roundf(s)), roundf((asc + desc) * s), e->st.color);
+            }
+            if (k) {
                 SDL_SetTextInputArea(ui->win, &(SDL_Rect){(int)(x + caret - shift), (int)e->ay, 1, (int)e->h}, 0);
             }
             ui_clip(&clip);
@@ -3064,7 +3446,15 @@ static void ui_paint_flow(UiEl *e, SDL_Rect clip, const UiLayers *layers) {
             else if (it->kind == I_WORD && oy + it->y + it->el->st.size >= lo && oy + it->y - it->el->st.size * 2 <= hi) {
                 /* a decoration runs through the space to the next word */
                 bool on = i + 1 < e->nitems && e->items[i + 1].el == it->el && e->items[i + 1].y == it->y;
-                ui_draw_text(&it->el->st, it->s, it->n, e->ax + it->x, oy + it->y, on ? e->items[i + 1].x - it->x : it->w);
+                if (it->a < it->b || (it->more && ui_selectable(it))) {
+                    const UiStyle *st = &it->el->st;
+                    int j = i + 1;
+                    while (it->more && j < e->nitems && e->items[j].kind != I_WORD && e->items[j].kind != I_ATOM && e->items[j].kind != I_BREAK) j++;
+                    float end = it->more && j < e->nitems && e->items[j].kind != I_BREAK && e->items[j].y == it->y ? e->items[j].x : it->x + ui_width(st, it->s, it->b);
+                    float left = roundf((e->ax + it->x + ui_width(st, it->s, it->a)) * s), top = roundf((oy + it->y - it->above) * s);
+                    ui_rect(left, top, roundf((e->ax + end) * s) - left, roundf((oy + it->y + it->below) * s) - top, UI_SELECTED);
+                }
+                ui_draw_text(&it->el->st, it->s, it->n, e->ax + it->x, oy + it->y, on ? e->items[i + 1].x - it->x : it->w, it->a, it->b);
             }
         }
     } else for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE && !ui_lifts(c)) ui_paint(c, clip);
@@ -3079,8 +3469,6 @@ static void ui_paint(UiEl *e, SDL_Rect clip) {
     ui_paint_layers(&l, false, clip);
     free(l.v);
 }
-
-static UiEl *ui_hit(UiEl *e, float x, float y);
 
 static UiEl *ui_hit_layers(const UiLayers *l, bool below, float x, float y) {
     for (int i = l->n - 1; i >= 0; i--) {
@@ -3183,6 +3571,7 @@ static bool ui_show_row(void) {
  * the rows that are in view. mostly they do, the last frame said what to build */
 static void ui_measure_lists(void) {
     ui->again = false;
+    if (ui->copying) return;
     for (UiList *l = ui->lists; l; l = l->next) {
         UiEl *f = l->first, *s = f->next;
         const UiEl *p = l->parent;
@@ -3293,7 +3682,7 @@ static void ui_rebuild(void) {
     if (f) f->state |= UI_FOCUS;
     /* a new text from a handler puts the caret at the end, like in a browser */
     UiEl *was = f && f->value && !ui->edited ? ui_find(old_root, f->key) : NULL;
-    if (was && was->value && strcmp(was->value, f->value)) ui_keep(f->key, true)->caret = (int)strlen(f->value);
+    if (was && was->value && strcmp(was->value, f->value)) ui_caret(f->key, (int)strlen(f->value));
     ui->edited = false;
     double t1 = ui_now();
     ui->lifted = false;
@@ -3318,6 +3707,7 @@ static void ui_draw(void) {
     ui_pics_take();
     SDL_Rect all = {0, 0, (int)(ui->vw * ui->scale), (int)(ui->vh * ui->scale)};
     ui_place(ui->root, 0, 0);
+    if (ui->sel[0].key) ui_mark_selection(NULL);
     /* the canvas takes the background of html, or body's */
     const UiEl *body = ui->root->first;
     uint32_t bg = ui->root->st.bg & 255 ? ui->root->st.bg : body->st.bg;
@@ -3333,7 +3723,7 @@ static void ui_draw(void) {
         st.family = "sans-serif";
         st.size = 13;
         ui_rect(0, (float)all.h - 28 * ui->scale, (float)all.w, 28 * ui->scale, 0xb00020ff);
-        ui_draw_text(&st, ui->error, (int)strlen(ui->error), 8, ui->vh - 10, 0);
+        ui_draw_text(&st, ui->error, (int)strlen(ui->error), 8, ui->vh - 10, 0, 0, 0);
     }
     ui_flush();
     ui_pics_update();
@@ -3346,7 +3736,13 @@ static bool ui_hover(void) {
     UiEl *e = ui_hit(ui->root, ui->mx, ui->my);
     while (e && !e->tag) e = e->parent;
     uint64_t key = e ? e->key : 0;
-    int kw = e ? e->st.cursor : K_AUTO, c = kw == K_POINTER ? 1 : kw == K_TEXT ? 2 : 0;
+    int kw = e ? e->st.cursor : K_AUTO;
+    if (e && kw == K_AUTO) {
+        UiNear n = {0};
+        ui_near(e, ui->mx, ui->my, &n);
+        if (n.it && n.dx == 0 && n.dy == 0) kw = K_TEXT;
+    }
+    int c = kw == K_POINTER ? 1 : kw == K_TEXT ? 2 : 0;
     if (c != ui->cursor && ui->cursors[c]) { SDL_SetCursor(ui->cursors[c]); ui->cursor = c; }
     if (key == ui->hot) return false;
     ui->hot = key;
@@ -3362,6 +3758,7 @@ static void ui_frame(void) {
     if (ui->moved) {
         /* what's under the mouse can only be known after layout */
         ui->moved = false;
+        if (ui->selecting == 1) ui_select_to_mouse();
         if (ui_hover()) ui_rebuild();
     }
     ui_draw();
@@ -3485,7 +3882,7 @@ static void ui_set_focus(UiEl *e) {
     if (key == ui->focus) return;
     ui->focus = key;
     ui->dirty = true;
-    if (e && ui_is(e, "input")) { SDL_StartTextInput(ui->win); ui_keep(key, true)->caret = (int)strlen(e->value); }
+    if (e && ui_is(e, "input")) { SDL_StartTextInput(ui->win); ui_caret(key, (int)strlen(e->value)); ui_keep(key, true)->shift = 0; ui->sel[0].key = ui->sel[1].key = 0; }
     else SDL_StopTextInput(ui->win);
 }
 
@@ -3500,13 +3897,25 @@ static void ui_click(UiEl *e) {
         if (ui_is(e, "button")) { if (!e->tpl->type || !strcmp(e->tpl->type, "submit")) ui_submit(e); return; }
 }
 
-static void ui_edit(UiEl *e, int from, int to, const char *text) {
-    if (!e->tpl->model) return;
+static void ui_push_undo(UiKeep *k, int redo, const char *text) {
+    size_t len = strlen(text);
+    UiUndo *u = u_xalloc(sizeof *u + len + 1);
+    *u = (UiUndo){k->undo[redo], k->caret, k->anchor};
+    memcpy(u->text, text, len + 1);
+    k->undo[redo] = u;
+}
+
+static void ui_drop_undo(UiUndo **at) {
+    for (UiUndo *u = *at, *next; u; u = next) { next = u->next; free(u); }
+    *at = NULL;
+}
+
+/* gives u-model the new text */
+static void ui_write(UiEl *e, const char *text) {
+    size_t len = strlen(text);
     USb sb = {0};
-    sb_putn(&sb, e->value, (size_t)from);
-    sb_puts(&sb, text);
-    sb_puts(&sb, e->value + to);
-    ui_keep(e->key, true)->caret = from + (int)strlen(text);
+    sb_putn(&sb, text, len);
+    ui_keep(e->key, true)->now = ui_hash(1, text, len);
     UiSrc *src = e->tpl->src;
     UStep steps[8];
     int n = 8;
@@ -3520,6 +3929,51 @@ static void ui_edit(UiEl *e, int from, int to, const char *text) {
     ui->edited = true;
     ui_set_state(u_with_path(ui_state, 8 - n, steps + n, v), "u-model");
     if (e->tpl->input) ui_fire(e, e->tpl->input);
+}
+
+/* replaces a part of the text. kind says what can go on as one step of undo */
+static void ui_edit(UiEl *e, int from, int to, const char *text, int kind) {
+    if (!e->tpl->model) return;
+    UiKeep *k = ui_keep(e->key, true);
+    if (k->now != ui_hash(1, e->value, strlen(e->value))) { ui_drop_undo(&k->undo[0]); k->last = E_OTHER; }
+    ui_drop_undo(&k->undo[1]);
+    if (k->last == E_OTHER || kind == E_OTHER || (kind == E_DELETE && k->last == E_TYPE)) {
+        ui_push_undo(k, 0, e->value);
+        /* shortcut: every step is a copy of the text, a hundred of them are kept */
+        UiUndo **at = &k->undo[0];
+        for (int i = 0; i < 100 && *at; i++) at = &(*at)->next;
+        ui_drop_undo(at);
+    }
+    USb sb = {0};
+    sb_putn(&sb, e->value, (size_t)from);
+    sb_puts(&sb, text);
+    sb_puts(&sb, e->value + to);
+    ui_caret(e->key, from + (int)strlen(text));
+    k->last = kind;
+    ui_write(e, sb.buf ? sb.buf : "");
+    free(sb.buf);
+}
+
+static void ui_undo(UiEl *e, int redo) {
+    UiKeep *k = ui_keep(e->key, true);
+    UiUndo *u = k->undo[redo];
+    if (!e->tpl->model || !u || k->now != ui_hash(1, e->value, strlen(e->value))) return;
+    ui_push_undo(k, !redo, e->value);
+    k->undo[redo] = u->next;
+    k->caret = u->caret;
+    k->anchor = u->anchor;
+    k->last = E_OTHER;
+    ui_write(e, u->text);
+    free(u);
+}
+
+/* shortcut: line breaks become spaces, inputs have one line */
+static void ui_paste(UiEl *e, char *clip) {
+    int from, to;
+    ui_selected(e, &from, &to);
+    if (clip) for (char *p = clip; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
+    if (clip && *clip) ui_edit(e, from, to, clip, E_OTHER);
+    SDL_free(clip);
 }
 
 static UiEl *ui_next_focus(UiEl *e, bool *found) {
@@ -3577,32 +4031,47 @@ static void ui_key(SDL_Keycode key, SDL_Keycode typed, SDL_Keymod mod) {
         UiEl *next = ui_next_focus(ui->root, &found);
         if (!next) { found = true; next = ui_next_focus(ui->root, &found); }
         ui_set_focus(next);
+        /* Tab selects what's in an input */
+        if (next && ui_is(next, "input")) ui_keep(next->key, true)->anchor = 0;
         return;
     }
+    if (ctrl && (key == SDLK_C || (key == SDLK_X && e && ui_is(e, "input")))) {
+        char *text = ui_selection();
+        if (text) SDL_SetClipboardText(text);
+        if (!text || key == SDLK_C) { free(text); return; }
+        free(text);
+    }
+    if (ctrl && key == SDLK_A && !(e && ui_is(e, "input"))) { ui->sel[0].key = UI_START; ui->sel[1].key = UI_END; ui->dirty = true; ui_copy_primary(); return; }
     if (!e) return;
     if (ui_is(e, "button")) { if (key == SDLK_RETURN || key == SDLK_SPACE) ui_click(e); return; }
-    UiKeep *k = ui_keep(e->key, true);
-    int len = (int)strlen(e->value), c = k->caret < len ? k->caret : len, prev = c, next = c;
+    int from, to;
+    UiKeep *k = ui_selected(e, &from, &to);
+    int len = (int)strlen(e->value), c = k->caret, prev = c, next = c;
+    bool shift = mod & SDL_KMOD_SHIFT, any = from < to;
     while (prev > 0 && ((unsigned char)e->value[--prev] & 0xC0) == 0x80) {}
     if (next < len) do next++; while (next < len && ((unsigned char)e->value[next] & 0xC0) == 0x80);
+    if (ctrl) { prev = ui_word_left(e->value, c); next = ui_word_right(e->value, len, c); }
+    if (!any && key == SDLK_BACKSPACE) from = prev;
+    if (!any && key == SDLK_DELETE) to = next;
     switch (key) {
     case SDLK_RETURN: case SDLK_KP_ENTER: ui_submit(e); return;
-    case SDLK_BACKSPACE: if (c) ui_edit(e, ctrl ? 0 : prev, c, ""); return;
-    case SDLK_DELETE: if (c < len) ui_edit(e, c, next, ""); return;
-    case SDLK_LEFT: k->caret = prev; break;
-    case SDLK_RIGHT: k->caret = next; break;
+    case SDLK_BACKSPACE: case SDLK_DELETE: if (from < to) ui_edit(e, from, to, "", E_DELETE); return;
+    case SDLK_X: if (ctrl && any) ui_edit(e, from, to, "", E_OTHER); return;
+    case SDLK_Z: if (ctrl) ui_undo(e, shift); return;
+    case SDLK_Y: if (ctrl) ui_undo(e, 1); return;
+    case SDLK_A: if (!ctrl) return; k->anchor = 0; k->caret = len; k->last = E_OTHER; ui->dirty = true; ui_copy_primary(); return;
+    /* without shift the arrows go to the end of what's selected */
+    case SDLK_LEFT: k->caret = any && !shift && !ctrl ? from : prev; break;
+    case SDLK_RIGHT: k->caret = any && !shift && !ctrl ? to : next; break;
     case SDLK_HOME: k->caret = 0; break;
     case SDLK_END: k->caret = len; break;
-    case SDLK_V: {
-        char *clip = ctrl ? SDL_GetClipboardText() : NULL;
-        if (clip) for (char *p = clip; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
-        if (clip) ui_edit(e, c, c, clip);
-        SDL_free(clip);
-        return;
-    }
+    case SDLK_V: if (ctrl) ui_paste(e, SDL_GetClipboardText()); return;
     default: return;
     }
+    if (!shift) k->anchor = k->caret;
+    k->last = E_OTHER;
     ui->dirty = true;
+    if (shift) ui_copy_primary();
 }
 
 /* moves the held scroll bar to the mouse */
@@ -3636,30 +4105,50 @@ static void ui_event(const SDL_Event *ev) {
         ui->mx = ev->motion.x;
         ui->my = ev->motion.y;
         if (ui->dragged) ui_drag();
+        else if (ui->selecting == 1 || ui->selecting == 2) ui_select_to_mouse();
         else if (ui_hover()) ui->dirty = true;
         break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        ui->outside = ui->selecting || ui->dragged;
+        if (ui->outside) break;
         ui->mx = ui->my = -1;
         if (ui_hover()) ui->dirty = true;
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (ev->button.button == SDL_BUTTON_MIDDLE && ev->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            ui->mx = ev->button.x;
+            ui->my = ev->button.y;
+            UiEl *e = ui_hit(ui->root, ui->mx, ui->my);
+            while (e && !ui_focusable(e)) e = e->parent;
+            if (!e || !ui_is(e, "input")) break;
+            ui_set_focus(e);
+            ui_select_start(e, 1, false);
+            ui->selecting = 0;
+            ui_paste(e, SDL_GetPrimarySelectionText());
+        }
         if (ev->button.button != SDL_BUTTON_LEFT) break;
         ui->mx = ev->button.x;
         ui->my = ev->button.y;
-        if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP && ui->dragged) { ui->dragged = 0; ui->moved = ui->dirty = true; break; }
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP && ui->dragged) { ui->dragged = 0; ui->outside = false; ui->moved = ui->dirty = true; break; }
         if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ui_grab()) break;
         ui_hover();
         ui->dirty = true;
         UiEl *e = ui_find(ui->root, ui->hot);
         if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             ui->active = ui->hot;
+            UiEl *under = e;
             while (e && !ui_focusable(e)) e = e->parent;
             ui_set_focus(e);
+            ui_select_start(e ? e : under, ev->button.clicks, SDL_GetModState() & SDL_KMOD_SHIFT);
         } else {
             bool same = ui->active == ui->hot;
             ui->active = 0;
+            bool selected = ui->selecting;
+            ui->outside = false;
+            ui->selecting = 0;
             if (same && e) ui_click(e);
             ui->moved = true;
+            if (selected) ui_copy_primary();
         }
         break;
     }
@@ -3677,8 +4166,9 @@ static void ui_event(const SDL_Event *ev) {
     case SDL_EVENT_TEXT_INPUT: {
         UiEl *e = ui_find(ui->root, ui->focus);
         if (ui->no_text || !e || !ui_is(e, "input")) break;
-        int len = (int)strlen(e->value), c = ui_keep(e->key, true)->caret;
-        ui_edit(e, c < len ? c : len, c < len ? c : len, ev->text.text);
+        int from, to;
+        ui_selected(e, &from, &to);
+        ui_edit(e, from, to, ev->text.text, E_TYPE);
         break;
     }
     case SDL_EVENT_KEY_DOWN: 
@@ -3947,15 +4437,40 @@ static void ui_results(void) {
 }
 
 /* runs until the window closes, or for ms milliseconds */
+/* SDL stops sending moves and the release once the mouse left the window, so
+ * that has to be asked for */
+static void ui_follow_outside(void) {
+    float x, y;
+    int wx, wy;
+    SDL_MouseButtonFlags down = SDL_GetGlobalMouseState(&x, &y);
+    SDL_GetWindowPosition(ui->win, &wx, &wy);
+    SDL_Event ev = {0};
+    if (down & SDL_BUTTON_LMASK) {
+        ev.type = SDL_EVENT_MOUSE_MOTION;
+        ev.motion.x = x - (float)wx;
+        ev.motion.y = y - (float)wy;
+        if (ev.motion.x == ui->mx && ev.motion.y == ui->my) return;
+    } else {
+        ui->outside = false;
+        ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.x = x - (float)wx;
+        ev.button.y = y - (float)wy;
+    }
+    ui_event(&ev);
+}
+
 static void ui_loop(double ms) {
     double end = ui_now() + ms;
     while (!ui->quit && (ms < 0 || ui_now() < end)) {
         SDL_Event ev;
         /* shortcut: checks the files ten times a second, use inotify if idle wakeups matter */
-        bool idle = !SDL_WaitEventTimeout(&ev, 100);
+        bool idle = !SDL_WaitEventTimeout(&ev, ui->selecting || ui->outside ? 16 : 100);
         if (!idle) {
             do ui_event(&ev); while (!ui->dirty && SDL_PollEvent(&ev));
         }
+        if (ui->outside) ui_follow_outside();
+        if (ui->selecting == 1 || ui->selecting == 2) ui_select_scroll();
         if (ui_pics_take()) ui->dirty = true;
         ui_results();
         ui_reload();
@@ -3967,7 +4482,7 @@ static void ui_loop(double ms) {
 /*
  * UNDA_UI_SCRIPT drives a window without a person, for tests and benchmarks.
  * commands are separated by ; and the window closes at the end:
- *   click SEL, drag X1 Y1 X2 Y2, type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
+ *   click SEL, press X Y CLICKS [shift], mouse down|move|up|middle X Y, drag X1 Y1 X2 Y2, selection (prints it), type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
  *   background work), dump, shot FILE, bench N SEL
  */
 static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
@@ -4054,6 +4569,34 @@ static void ui_script(char *text) {
                 ui_event(&ev);
                 ui_frame();
             }
+        } else if (!strcmp(cmd, "press")) {
+            float x = 0, y = 0;
+            int clicks = 1;
+            sscanf(arg, "%f %f %d", &x, &y, &clicks);
+            SDL_SetModState(strstr(arg, "shift") ? SDL_KMOD_LSHIFT : SDL_KMOD_NONE);
+            for (int i = 0; i < clicks * 2; i++) {
+                memset(&ev, 0, sizeof ev);
+                ev.type = i % 2 ? SDL_EVENT_MOUSE_BUTTON_UP : SDL_EVENT_MOUSE_BUTTON_DOWN;
+                ev.button.button = SDL_BUTTON_LEFT;
+                ev.button.clicks = (Uint8)(i / 2 + 1);
+                ev.button.x = x;
+                ev.button.y = y;
+                ui_event(&ev);
+                ui_frame();
+            }
+        } else if (!strcmp(cmd, "mouse")) {
+            char what[8] = "";
+            float x = 0, y = 0;
+            sscanf(arg, "%7s %f %f", what, &x, &y);
+            memset(&ev, 0, sizeof ev);
+            ev.type = !strcmp(what, "move") ? SDL_EVENT_MOUSE_MOTION : !strcmp(what, "down") ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+            if (*what == 'm' && what[1] == 'o') { ev.motion.x = x; ev.motion.y = y; }
+            else { ev.button.button = *what == 'm' ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT; ev.button.x = x; ev.button.y = y; }
+            ui_event(&ev);
+        } else if (!strcmp(cmd, "selection")) {
+            char *text = ui_selection();
+            printf("[%s]\n", text ? text : "");
+            free(text);
         } else if (!strcmp(cmd, "drag")) {
             float p[4] = {0};
             sscanf(arg, "%f %f %f %f", p, p + 1, p + 2, p + 3);

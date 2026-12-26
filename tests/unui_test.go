@@ -223,7 +223,7 @@ func TestUILauncher(t *testing.T) {
 	code := strings.NewReplacer(`"launcher.html"`, `"`+examples+`/launcher.html"`, `"launcher.css"`, `"`+examples+`/launcher.css"`,
 		"    select(next, 0)\n", "    println(arrays.map(next.found, fn(a) { a.name }))\n    select(next, 0)\n").Replace(string(src))
 	exe := buildUI(t, code)
-	out, errOut := runUI(exe, "type i; type z; key ctrl+Backspace; type video izle; key ctrl+Backspace; type tar; key Return")
+	out, errOut := runUI(exe, "type i; type z; key ctrl+Backspace; type video izle; key ctrl+A; key Backspace; type tar; key Return")
 	want := "[İzle, Archiver, Tarayıcı]\n[İzle, Archiver, Tarayıcı]\n[İzle]\n[İzle, Archiver, Tarayıcı]\n[İzle]\n[İzle, Archiver, Tarayıcı]\n[Tarayıcı]\n"
 	if out != want || errOut != "" {
 		t.Errorf("got\n%s%swant\n%s", out, errOut, want)
@@ -582,6 +582,185 @@ ui.run(win, {"n": 1}, {})
 	want := []string{"main.html:3:29 cannot embed pages/../a & b.png: no such file or directory", "app.unda:5:4 cannot embed main.css: no such file or directory"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// what Chromium selects on the same page with the same mouse and keys. only
+// the sides of the lines and the first letters are used, so fonts don't matter
+func TestUISelection(t *testing.T) {
+	exe := buildUI(t, `import "unui" as unui
+import "process" as process
+let args = process.args()
+let win = unui.window("test", 500, 400)
+unui.load_style(win, args[1])
+unui.load_layout(win, args[0])
+unui.run(win, {"v": "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "gone": false}, {"drop": fn(s) { {"v": s.v, "gone": true} }})
+`)
+	dir := t.TempDir()
+	html, css := filepath.Join(dir, "a.html"), filepath.Join(dir, "a.css")
+	if err := os.WriteFile(html, []byte(`<p id="a">Hello <strong>big</strong>
+  world, don't 3.14 stop</p><ul><li>one</li><li>two</li></ul><div class="f"><span>left</span><span>right</span></div><p>x<br>y</p><div><button id="btn" onclick="drop">Btn</button></div><div class="n" id="n">nosel <span id="t">inner</span></div><div u-if="!gone">last</div><input id="i" u-model="v">`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(css, []byte(`body { margin: 0; line-height: 20px } p, ul { margin: 10px 0; padding: 0 } li { list-style: none }
+.f { display: flex; gap: 300px } button { display: block; padding: 0; border: 0; width: 100px; height: 20px; text-align: left }
+.n { user-select: none } #t { user-select: text } #n { display: flex; gap: 200px } input { display: block; box-sizing: border-box; width: 450px; border: 0; padding: 0; height: 20px }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// p 10-30, one 40, two 60, left and right 90, x 120, y 140, Btn 170, nosel 190, last 210, input 230
+	const line, all = "Hello big world, don't 3.14 stop", "Hello big world, don't 3.14 stop\n\none\ntwo\nleft\nright\nx\ny\n\nBtn\ninner\nlast"
+	const text, focus = "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "press 449 240 1; "
+	for script, want := range map[string]string{
+		"drag 1 20 490 20":                                  line,
+		"drag 490 20 1 20":                                  line,
+		"drag 1 20 490 65":                                  line + "\n\none\ntwo",
+		"drag 490 65 1 20":                                  line + "\n\none\ntwo",
+		"key ctrl+A":                                        all,
+		"press 1 20 2":                                      "Hello",
+		"press 1 20 3":                                      line,
+		"key ctrl+A; press 1 20 1":                          "",
+		"key ctrl+A; press 1 200 1":                         all, // user-select: none leaves it alone
+		"drag 1 200 490 220":                                "",
+		"drag 1 180 490 220":                                "", // neither does it start in a button
+		"press 1 20 1; press 490 65 1 shift":                line + "\n\none\ntwo",
+		"drag 1 20 490 220; click button":                   "", // the end is gone
+		"drag 1 240 499 240":                                text,
+		"drag 1 240 499 20":                                 text,
+		"press 1 240 2":                                     "foo",
+		"press 1 240 3":                                     text,
+		"key Tab; key Tab":                                  text,
+		focus + "key ctrl+A":                                text,
+		focus + "key ctrl+shift+Left":                       "ın",
+		focus + "key shift+Left; key shift+Left":            "ın",
+		focus + "key Home; key ctrl+shift+Right":            "foo",
+		focus + "key shift+Home; key Left; key shift+Right": "f",
+		focus + "key ctrl+A; key Right; key shift+Left":     "n",
+		"press 1 20 3; key ctrl+C; press 1 240 3; key ctrl+V; key ctrl+A": line,
+		"press 1 240 2; key ctrl+X; key End; key ctrl+V; key ctrl+A":      ", bar baz_1 don't stop 3.14 a-b çay-ınfoo",
+		"press 1 240 2; type ş; key ctrl+A":                               "ş, bar baz_1 don't stop 3.14 a-b çay-ın",
+		"press 1 240 1; key ctrl+Delete; key ctrl+Delete; key ctrl+A":     " bar baz_1 don't stop 3.14 a-b çay-ın",
+		focus + "key ctrl+Backspace; key ctrl+Backspace; key ctrl+A":      "foo, bar baz_1 don't stop 3.14 a-b çay",
+	} {
+		if out, errOut := runUI(exe, script+"; selection", html, css); out != "["+want+"]\n" || errOut != "" {
+			t.Errorf("%s:\ngot  %q %s\nwant %q", script, out, errOut, want)
+		}
+	}
+	for keys, want := range map[string][]int{"key Home; |key ctrl+Right; ": {3, 4, 8, 14, 20, 25, 30, 32, 33, 34, 38, 39, 41}, "key End; |key ctrl+Left; ": {39, 38, 35, 33, 32, 31, 26, 21, 15, 9, 5, 3, 0}} {
+		start, step, _ := strings.Cut(keys, "|")
+		for i, at := range want {
+			r := []rune(text)
+			out, _ := runUI(exe, focus+start+strings.Repeat(step, i+1)+"type |; key ctrl+A; selection", html, css)
+			if want := "[" + string(r[:at]) + "|" + string(r[at:]) + "]\n"; out != want {
+				t.Errorf("%s %d times: got %q, want %q", step, i+1, out, want)
+			}
+		}
+	}
+}
+
+// undo takes the steps Chromium takes, recorded with the same keys. the middle
+// button pastes what was selected last
+func TestUIUndo(t *testing.T) {
+	exe := buildUI(t, `import "unui" as unui
+import "process" as process
+import "strings" as strings
+let args = process.args()
+let win = unui.window("test", 500, 400)
+unui.load_style(win, args[1])
+unui.load_layout(win, args[0])
+unui.run(win, {"v": "start"}, {"upper": fn(s) { if strings.contains(s.v, "!") { {"v": strings.upper(s.v)} } else { s } }})
+`)
+	dir := t.TempDir()
+	html, css := filepath.Join(dir, "a.html"), filepath.Join(dir, "a.css")
+	if err := os.WriteFile(html, []byte(`<input u-model="v" oninput="upper" autofocus><p>page</p>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(css, []byte(`body, p { margin: 0; line-height: 20px } input { display: block; box-sizing: border-box; width: 500px; height: 20px; border: 0; padding: 0 }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	const undo, redo = "; key ctrl+Z", "; key ctrl+shift+Z"
+	for script, want := range map[string]string{
+		"type a; type b" + undo:                                 "start",
+		"type a; type b" + undo + redo:                          "startab",
+		"type a; type b" + undo + "; key ctrl+Y":                "startab",
+		"type a; type b" + undo + redo + redo + undo + undo:     "start",
+		"type a; key Backspace; key Backspace" + undo:           "starta",
+		"type a; key Backspace; key Backspace" + undo + undo:    "start",
+		"type a; type b; key Backspace; type d" + undo:          "startab",
+		"key Backspace; type x" + undo:                          "start",
+		"type a; key Left; type b" + undo:                       "starta",
+		"type a" + undo + "; type b" + redo:                     "startb",
+		"key ctrl+A; type x; type y" + undo:                     "start",
+		"key ctrl+A; key ctrl+C; key ctrl+V; key ctrl+V" + undo: "start",
+		"key ctrl+A; key ctrl+X" + undo:                         "start",
+		"type a; type !" + undo:                                 "STARTA!", // a handler's text ends the history
+		"type a; type !; type b" + undo:                         "STARTA!B",
+		"press 1 30 2; mouse middle 499 10":                     "startpage",
+		"press 1 30 2; mouse middle 499 10" + undo:              "start",
+		"press 1 30 2; mouse middle 499 30":                     "start",
+	} {
+		if out, errOut := runUI(exe, script+"; press 1 10 3; selection", html, css); out != "["+want+"]\n" || errOut != "" {
+			t.Errorf("%s: got %q %s, want %q", script, out, errOut, want)
+		}
+	}
+}
+
+// a selection outlives the rows it starts and ends in, and copies the ones
+// between them that were never built. holding the mouse at an edge scrolls
+func TestUISelectRows(t *testing.T) {
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "process" as process
+let args = process.args()
+let win = unui.window("test", 300, 200)
+unui.load_style(win, args[1])
+unui.load_layout(win, args[0])
+unui.run(win, {"rows": arrays.range(0, 300), "off": 0}, {"drop": fn(s) { {"rows": arrays.range(0, 10), "off": 1} }})
+`)
+	dir := t.TempDir()
+	html, css := filepath.Join(dir, "a.html"), filepath.Join(dir, "a.css")
+	if err := os.WriteFile(css, []byte(`body, p { margin: 0; line-height: 20px } #list { height: 100px; overflow: auto; margin-top: 30px } button { display: block; width: 20px; height: 10px }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(from, to int) string {
+		var out []string
+		for i := from; i <= to; i++ {
+			out = append(out, fmt.Sprintf("row%d", i))
+		}
+		return strings.Join(out, "\n")
+	}
+	for _, virtual := range []string{"", " u-virtual"} {
+		page := `<div id="list"><div u-for="i in rows"` + virtual + `>row${i}</div></div><p>after</p><button onclick="drop"></button>`
+		if err := os.WriteFile(html, []byte(page), 0644); err != nil {
+			t.Fatal(err)
+		}
+		for script, want := range map[string]string{
+			"key ctrl+A; selection":       rows(0, 299) + "\nafter",
+			"drag 1 40 299 80; selection": rows(0, 2),
+			"press 1 40 1; scroll #list 4000; press 280 40 1 shift; selection":                    rows(0, 200),
+			"press 280 40 1; scroll #list 4000; press 1 40 1 shift; selection":                    "\n" + rows(1, 199) + "\n",
+			"scroll #list 4000; press 280 40 1; scroll #list 0; press 1 40 1 shift; selection":    rows(0, 200),
+			"press 1 40 1; scroll #list 4000; press 290 140 1 shift; selection":                   rows(0, 299) + "\nafter",
+			"press 1 40 1; scroll #list 2000; press 280 40 1 shift; scroll #list 4000; selection": rows(0, 100),
+			"press 1 40 1; scroll #list 4000; press 280 40 1 shift; click button; selection":      "",
+		} {
+			if want != "" && want[0] == '\n' {
+				want = want[1 : len(want)-1]
+			}
+			if out, errOut := runUI(exe, script, html, css); out != "["+want+"]\n" || errOut != "" {
+				t.Errorf("%s%s:\ngot  %.300q %s\nwant %.300q", script, virtual, out, errOut, want)
+			}
+		}
+		// 4 pixels a frame at the bottom edge, all the way when it's held long enough
+		held, errOut := runUI(exe, "mouse down 1 40; mouse move 290 114; wait 300; mouse up 290 114; selection", html, css)
+		if n := strings.Count(held, "row"); n < 6 || n > 12 || !strings.HasPrefix(held, "[row0\nrow1\n") || errOut != "" {
+			t.Errorf("%s: held at the edge selected %d rows\n%s", virtual, n, errOut)
+		}
+		if out, _ := runUI(exe, "mouse down 1 40; mouse move 290 190; wait 4000; mouse move 290 129; mouse up 290 129; selection", html, css); out != "["+rows(0, 299)+"]\n" {
+			t.Errorf("%s: held below the list selected %.100q", virtual, out)
+		}
+		if out, _ := runUI(exe, "mouse down 1 100; mouse move 290 80; wait 200; mouse up 290 80; selection", html, css); out != "["+rows(3, 3)+"]\n" && out != "[]\n" {
+			t.Errorf("%s: held inside selected %.100q", virtual, out)
+		}
 	}
 }
 
