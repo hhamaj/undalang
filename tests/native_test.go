@@ -3,12 +3,12 @@ package tests
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"undalang/compiler"
@@ -19,6 +19,128 @@ import (
 // program below runs through both and stdout, stderr and the exit code get
 // compared byte for byte
 var differentialPrograms = map[string]string{
+	// typed functions get C parameters and results, see cRep in cgen.go
+	"typed_calls": `import "arrays" as arrays
+fn fib(n: int) -> int { if n < 2 { return n }
+return fib(n - 1) + fib(n - 2) }
+fn mix(a: int, s: string, x: float, b: bool, any) -> float { if b { x * a } else { x / len(s) } }
+fn neg(b: bool) -> bool { !b }
+fn half(x: float) -> float { return -x / 2 }
+fn either(n: number) -> number { n + 1 }
+fn untyped_result(n: int) { if n > 0 { n } else { "none" } }
+fn nothing(n: int) -> nil { println(n) }
+println(fib(20), mix(3, "abcd", 2.5, true, nil), mix(3, "çay", 1.5, false, [1]), neg(true), half(3.0))
+println(either(1), either(1.5), untyped_result(1), untyped_result(0), nothing(1))
+println(type(fib(1)), type(half(1.0)), type(neg(false)), fib(9223372036854775807 + 1))
+println(arrays.map([1, 2, 3], fib), 5 |> fib, 2.0 |> half |> half)
+let f = fib
+println(f(10), f, [fib][0](7))
+fn wrap(n: int) -> int { n + 9223372036854775807 }
+println(wrap(1), wrap(-1))
+fn is_even(n: int) -> bool { if n == 0 { true } else { is_odd(n - 1) } }
+fn is_odd(n: int) -> bool { if n == 0 { false } else { is_even(n - 1) } }
+println(is_even(9999), is_odd(9999))
+`,
+	"typed_scopes": `import "arrays" as arrays
+fn shadow(n: int) -> int {
+    let mut total = 0
+    let mut i = 0
+    while i < n {
+        let n = i * 2
+        if n % 3 == 0 { i = i + 1
+continue }
+        total = total + n
+        i = i + 1
+    }
+    let n = "text"
+    total + len(n)
+}
+println(shadow(10))
+fn captured(n: int, step: float) -> float {
+    let mut sum = 0.0
+    let add = fn(k: int) -> float { sum = sum + step * k + n
+sum }
+    for k in arrays.range(0, 4) { add(k) }
+    fn inner(m: int) -> int { if m == 0 { n } else { inner(m - 1) } }
+    sum + inner(3)
+}
+println(captured(2, 0.5))
+let base = 10
+fn deep(a: int) {
+    let g = fn(b: int) { fn(c: int) -> int { a * 100 + b * base + c } }
+    g(2)(3)
+}
+println(deep(1))
+fn parse(s: string) -> result { let n = try_int(s)?
+ok(n + 1) }
+println(parse("41"), parse("x"))
+fn grow(n: int) -> array[int] { let mut xs: array[int] = []
+let mut i = 0
+while i < n { xs = arrays.append(xs, i)
+i = i + 1 }
+xs }
+println(grow(5))
+`,
+	"number_operators": `fn show(a, b) { println(a + b, a - b, a * b, a / b, a < b, a > b, a <= b, a >= b, a == b, a != b, -a) }
+show(7, 2)
+show(7, -2)
+show(7.5, 2)
+show(7, 2.5)
+show(-0.0, 1.5)
+let huge = 1.0e308 * 10
+show(huge, 1)
+println(huge == huge, huge != huge, huge - huge == 0.0)
+fn logic(a, b) { println(a && b, a || b) }
+logic(true, false)
+logic(false, true)
+logic(true, nil)
+logic(nil, false)
+logic("s", true)
+logic(1, false)
+`,
+	"err_typed_first_bad": `fn f(a: string, b: int) -> int { b }
+let xs = [1, "x"]
+f(xs[0], xs[1])`,
+	"err_typed_second_param": `fn f(a: string, b: int) -> int { b }
+let xs = ["s", 1.5, 3]
+println("before")
+println(f(xs[0], xs[1]))`,
+	"err_typed_early_return": `fn f(xs) -> int {
+    let y = 1
+    return xs[0]
+}
+println(f([1]))
+f(["s"])`,
+	"err_typed_implicit_return": `fn f(xs) -> float {
+    let y = 1
+    xs[0]
+}
+println(f([1.5]))
+f([1])`,
+	"err_typed_map_callback": `import "arrays" as arrays
+fn f(n: int) -> int { n }
+println(arrays.map([1, 2], f))
+arrays.map([1, "2"], f)`,
+	"err_typed_early_call": `fn f() -> int { g(1) }
+f()
+fn g(n: int) -> int { n }`,
+	"err_typed_depth": `fn f(n: int) -> int { f(n + 1) + 1 }
+f(0)`,
+	"err_typed_depth_check_order": `fn f(n: int, x) -> int { if n == 9998 { f(x, x) } else { f(n + 1, x) } }
+f(0, "s")`,
+	"err_mixed_depth": `import "arrays" as arrays
+fn f(n: int) -> int { arrays.map([n], fn(k) { g(k + 1) })[0] }
+fn g(n) { f(n) }
+f(0)`,
+	"err_float_division": `fn f(a: float, b: float) -> float { a / b }
+println(f(1.0, 4.0))
+f(1.0, 0.0)`,
+	"err_float_modulo": `fn f(a, b) { a % b }
+f(1.5, 2)`,
+	"err_number_and": `fn f(a, b) { a && b }
+f(1, 2)`,
+	"err_negate": `fn f(a) { -a }
+f("s")`,
 	"numbers": `println(1 + 2 * 3, 7 / 2, -7 / 2, 7 % 3, -7 % 3)
 println(0.1 + 0.2, 10 / 4.0, 100.0, 1.5 * 0.0000001, 1000000.0, 123456.0, 2.0 * 1000000000000000000000.0)
 println(1 == 1.0, 2 < 2.5, 3 >= 3, 1.5 != 1.5, -2.5, -(3))
@@ -919,6 +1041,7 @@ while i < 2000000 {
     i = i + 1
 }
 println(len(kept), kept[19]["n"], kept[19]["list"])
+print(read_file("/proc/self/status"))
 `
 	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 		t.Fatal(err)
@@ -932,15 +1055,22 @@ println(len(kept), kept[19]["n"], kept[19]["list"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out) != "20 1900000 [1900000, 1900001]\n" {
-		t.Fatalf("wrong output %q", out)
+	result, status, _ := strings.Cut(string(out), "\n")
+	if result != "20 1900000 [1900000, 1900001]" {
+		t.Fatalf("wrong output %q", result)
 	}
-	usage, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+	// the program reports its own peak. rusage won't do, the child's maxrss
+	// starts at whatever this test process was using when it forked
+	_, peak, ok := strings.Cut(status, "VmHWM:")
 	if !ok {
-		t.Skip("no rusage")
+		t.Skip("no VmHWM in /proc/self/status")
 	}
-	if maxRSSKB := usage.Maxrss; maxRSSKB > 100*1024 {
-		t.Fatalf("max RSS %d KB; garbage is not being collected", maxRSSKB)
+	var peakKB int
+	if _, err := fmt.Sscan(peak, &peakKB); err != nil {
+		t.Fatal(err)
+	}
+	if peakKB > 100*1024 {
+		t.Fatalf("peak RSS %d KB; garbage is not being collected", peakKB)
 	}
 }
 

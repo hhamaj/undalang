@@ -224,10 +224,11 @@ func (g *gen) module(mod *semantic.Module) {
 	fmt.Fprintf(&g.decls, "static UFrame mod_%d_frame = {NULL, mod_%d_slots};\n", mod.ID, mod.ID)
 	fmt.Fprintf(&g.decls, "static UValue mod_%d_body(void);\n", mod.ID)
 	for _, fn := range mod.Funcs {
-		fmt.Fprintf(&g.decls, "static UValue fn_%d(UFrame *up, int argc, UValue *argv);\n", fn.ID)
+		fmt.Fprintf(&g.decls, "static %s;\nstatic UValue fw_%d(UFrame *up, int argc, UValue *argv);\n", prototype(fn), fn.ID)
 	}
 
 	f := &fgen{g: g, mod: mod, info: top, indent: 1}
+	f.line("int depth = u_depth;")
 	f.line("UFrame *fr = &mod_%d_frame;", mod.ID)
 	f.line("UValue *S = fr->slots;")
 	f.line("(void)S;")
@@ -268,37 +269,125 @@ func (g *gen) module(mod *semantic.Module) {
 	}
 }
 
-func (g *gen) function(mod *semantic.Module, info *semantic.FuncInfo) {
-	f := &fgen{g: g, mod: mod, info: info, indent: 1}
-	f.line("(void)argc; (void)argv;")
-	if info.HeapFrame {
-		f.line("UFrame *fr = u_frame_new(up, %d);", info.NumSlots)
-	} else {
-		f.line("UValue S_[%d];", max(info.NumSlots, 1))
-		f.line("memset(S_, 0, sizeof S_);")
-		f.line("UFrame fr_ = {up, S_};")
-		f.line("UFrame *fr = &fr_;")
-	}
-	f.line("UValue *S = fr->slots;")
-	f.line("(void)S;")
-	lit := info.Lit
-	for i, slot := range info.ParamSlots {
-		if i < len(lit.ParamTypes) && lit.ParamTypes[i] != nil {
-			f.checkType(fmt.Sprintf("argv[%d]", i), lit.ParamTypes[i], "parameter "+lit.Parameters[i].Value+" expects")
+// cRep is how a value of an annotated type crosses a function boundary in C.
+// int, float and bool travel as plain C values, the rest as a UValue
+type cRep struct{ ctype, box, field string }
+
+var scalarReps = map[string]cRep{
+	"int":   {"int64_t", "uv_int", ".as.i"},
+	"float": {"double", "uv_float", ".as.f"},
+	"bool":  {"bool", "uv_bool", ".as.b"},
+}
+
+func repOf(t *ast.TypeAnnotation) cRep {
+	if t != nil {
+		if r, ok := scalarReps[t.Name]; ok {
+			return r
 		}
-		f.line("S[%d] = argv[%d];", slot, i)
+	}
+	return cRep{ctype: "UValue"}
+}
+
+// wrap turns the C value v into a UValue, unwrap goes back. unwrap needs a
+// value that already passed its type check
+func (r cRep) wrap(v string) string {
+	if r.box == "" {
+		return v
+	}
+	return r.box + "(" + v + ")"
+}
+
+func (r cRep) unwrap(v string) string { return v + r.field }
+
+func paramType(lit *ast.FunctionLiteral, i int) *ast.TypeAnnotation {
+	if i < len(lit.ParamTypes) {
+		return lit.ParamTypes[i]
+	}
+	return nil
+}
+
+// prototype is the C signature of fn_N. inline raises how far the C compiler
+// goes when it unrolls recursion, worth 1.7x on fib
+func prototype(info *semantic.FuncInfo) string {
+	params := []string{"UFrame *up", "int depth"}
+	for i := range info.Lit.Parameters {
+		params = append(params, fmt.Sprintf("%s p%d", repOf(paramType(info.Lit, i)).ctype, i))
+	}
+	return fmt.Sprintf("inline %s fn_%d(%s)", repOf(info.Lit.ReturnType).ctype, info.ID, strings.Join(params, ", "))
+}
+
+// function emits a function twice. fn_N is the body with typed C parameters,
+// whoever calls it checks the arguments first. fw_N is what a function value
+// points at: the generic signature, it checks and forwards
+func (g *gen) function(mod *semantic.Module, info *semantic.FuncInfo) {
+	lit := info.Lit
+	f := &fgen{g: g, mod: mod, info: info, indent: 1, locals: !info.HeapFrame}
+	f.line("(void)up; (void)depth;")
+	if f.locals {
+		// no closure can see this frame, so its slots are C variables the C
+		// compiler can keep in registers
+		for i := 0; i < info.NumSlots; i++ {
+			f.line("UValue s%d = {0};", i)
+		}
+	} else {
+		f.line("UFrame *fr = u_frame_new(up, %d);", info.NumSlots)
+		f.line("UValue *S = fr->slots;")
+	}
+	for i, slot := range info.ParamSlots {
+		f.line("%s = %s;", f.local(slot), repOf(paramType(lit, i)).wrap(fmt.Sprintf("p%d", i)))
 	}
 	result := f.statements(lit.Body.Statements)
-	if lit.ReturnType != nil {
-		var at ast.Node = lit.Body
-		if n := len(lit.Body.Statements); n > 0 {
-			at = lit.Body.Statements[n-1]
-		}
-		f.loc(at)
-		f.checkType(result, lit.ReturnType, returnLabel(lit))
+	var at ast.Node = lit.Body
+	if n := len(lit.Body.Statements); n > 0 {
+		at = lit.Body.Statements[n-1]
 	}
-	f.line("return %s;", result)
-	fmt.Fprintf(&g.defs, "static UValue fn_%d(UFrame *up, int argc, UValue *argv) {\n%s}\n\n", info.ID, f.body.String())
+	f.ret(result, at)
+	fmt.Fprintf(&g.defs, "static %s {\n%s}\n\n", prototype(info), f.body.String())
+
+	w := &fgen{g: g, mod: mod, info: info, indent: 1}
+	w.line("(void)argc; (void)argv;")
+	args := make([]string, len(lit.Parameters))
+	for i := range args {
+		args[i] = fmt.Sprintf("argv[%d]", i)
+	}
+	w.checkArgs(lit, args, nil)
+	w.line("return %s;", repOf(lit.ReturnType).wrap(w.rawCall(info, "up", "u_depth", args)))
+	fmt.Fprintf(&g.defs, "static UValue fw_%d(UFrame *up, int argc, UValue *argv) {\n%s}\n\n", info.ID, w.body.String())
+}
+
+// checkArgs checks arguments against the declared parameter types, in order
+func (f *fgen) checkArgs(lit *ast.FunctionLiteral, args []string, at ast.Node) {
+	for i, arg := range args {
+		if t := paramType(lit, i); t != nil {
+			f.checkType(arg, t, "parameter "+lit.Parameters[i].Value+" expects", at)
+		}
+	}
+}
+
+// rawCall is the C call of fn_N with arguments that passed checkArgs. depth
+// is how many calls are active inside it. it's a parameter so direct calls
+// can count in a register, u_depth only has to be right when the runtime
+// might call back into Unda, see syncDepth
+func (f *fgen) rawCall(info *semantic.FuncInfo, env, depth string, args []string) string {
+	all := []string{env, depth}
+	for i, arg := range args {
+		all = append(all, repOf(paramType(info.Lit, i)).unwrap(arg))
+	}
+	return fmt.Sprintf("fn_%d(%s)", info.ID, strings.Join(all, ", "))
+}
+
+// syncDepth goes before anything that can reach u_call
+func (f *fgen) syncDepth() { f.line("u_depth = depth;") }
+
+// ret returns v from the function, checked against its return type. at is
+// where a mismatch gets reported
+func (f *fgen) ret(v string, at ast.Node) {
+	var t *ast.TypeAnnotation
+	if lit := f.info.Lit; lit != nil && lit.ReturnType != nil {
+		t = lit.ReturnType
+		f.checkType(v, t, returnLabel(lit), at)
+	}
+	f.line("return %s;", repOf(t).unwrap(v))
 }
 
 type fgen struct {
@@ -308,6 +397,9 @@ type fgen struct {
 	body   strings.Builder
 	tmp    int
 	indent int
+	// locals means the frame lives in C variables (s0, s1, ...) instead of a
+	// UFrame, so nothing may point at it
+	locals bool
 	// path is set while a path assignment like `m[k] = v` is being stored
 	path *pathAssign
 }
@@ -333,18 +425,38 @@ func (f *fgen) temp() string {
 	return fmt.Sprintf("t%d", f.tmp)
 }
 
-func (f *fgen) loc(node ast.Node) {
+func (f *fgen) loc(node ast.Node) { f.line("%s;", f.locExpr(node)) }
+
+func (f *fgen) locExpr(node ast.Node) string {
 	line, col := ast.Position(node)
-	f.line("U_LOC(u_file_%d, %d, %d);", f.mod.ID, line, col)
+	return fmt.Sprintf("U_LOC(u_file_%d, %d, %d)", f.mod.ID, line, col)
 }
 
-// checkType emits the runtime check for an annotation. it uses whatever
-// location is current, callers set it first when they need a different one
-func (f *fgen) checkType(v string, t *ast.TypeAnnotation, what string) {
+// checkType emits the runtime check for an annotation. a failure points at
+// at, or at whatever location is current when that's nil
+func (f *fgen) checkType(v string, t *ast.TypeAnnotation, what string, at ast.Node) {
 	if t.Name == "any" {
 		return
 	}
-	f.line("u_check(%s, &%s, %s);", v, f.g.typeDesc(t), cString(what+" "+t.String()))
+	loc := ""
+	if at != nil {
+		loc = f.locExpr(at) + "; "
+	}
+	check := fmt.Sprintf("%su_check(%s, &%s, %s);", loc, v, f.g.typeDesc(t), cString(what+" "+t.String()))
+	if t.IsStruct() || len(t.Params) > 0 {
+		f.line("%s", check)
+		return
+	}
+	// the tag alone decides, and the C compiler often knows it
+	f.line("if (!((1u << %s.tag) & (%s))) { %s }", v, tagMask(t), check)
+}
+
+func tagMask(t *ast.TypeAnnotation) string {
+	tags := make([]string, 0, len(ast.TypeNames[t.Name]))
+	for _, n := range ast.TypeNames[t.Name] {
+		tags = append(tags, "(1u << "+tagNames[n]+")")
+	}
+	return strings.Join(tags, " | ")
 }
 
 // typeDesc emits the static UType for an annotation once and returns its
@@ -369,11 +481,7 @@ func (g *gen) typeDesc(t *ast.TypeAnnotation) string {
 	case t.IsStruct():
 		mask, sname = "0", cString(t.Name)
 	case t.Name != "any":
-		tags := make([]string, 0, len(ast.TypeNames[t.Name]))
-		for _, n := range ast.TypeNames[t.Name] {
-			tags = append(tags, "(1u << "+tagNames[n]+")")
-		}
-		mask = strings.Join(tags, " | ")
+		mask = tagMask(t)
 	}
 	fmt.Fprintf(&g.decls, "static const UType %s = {%s, %s, %s, %s};\n", name, mask, sname, elem, k)
 	return name
@@ -415,11 +523,33 @@ func returnLabel(lit *ast.FunctionLiteral) string {
 	return "function returns"
 }
 
+// local is a slot of the current frame
+func (f *fgen) local(slot int) string {
+	if f.locals {
+		return fmt.Sprintf("s%d", slot)
+	}
+	return fmt.Sprintf("S[%d]", slot)
+}
+
+// frame is the UFrame depth frames up. frame 0 only exists when a closure
+// might point at it
+func (f *fgen) frame(depth int) string {
+	switch {
+	case depth == 0:
+		return "fr"
+	case !f.locals:
+		return fmt.Sprintf("u_up(fr, %d)", depth)
+	case depth == 1:
+		return "up"
+	}
+	return fmt.Sprintf("u_up(up, %d)", depth-1)
+}
+
 func (f *fgen) slot(c semantic.Candidate) string {
 	if c.Depth == 0 {
-		return fmt.Sprintf("S[%d]", c.Sym.Slot)
+		return f.local(c.Sym.Slot)
 	}
-	return fmt.Sprintf("u_up(fr, %d)->slots[%d]", c.Depth, c.Sym.Slot)
+	return fmt.Sprintf("%s->slots[%d]", f.frame(c.Depth), c.Sym.Slot)
 }
 
 // statements emits a statement list and returns the C expression holding the
@@ -441,11 +571,10 @@ func (f *fgen) stmt(s ast.Statement) string {
 	case *ast.LetStatement:
 		v := f.expr(s.Value)
 		if s.Type != nil {
-			f.loc(s)
-			f.checkType(v, s.Type, s.Name.Value+" expects")
+			f.checkType(v, s.Type, s.Name.Value+" expects", s)
 		}
 		sym := f.mod.Decls[s]
-		f.line("S[%d] = %s;", sym.Slot, v)
+		f.line("%s = %s;", f.local(sym.Slot), v)
 		return v
 	case *ast.AssignStatement:
 		if call, ok := ast.AppendAssign(s); ok {
@@ -476,25 +605,21 @@ func (f *fgen) stmt(s ast.Statement) string {
 		return v
 	case *ast.ReturnStatement:
 		v := f.expr(s.ReturnValue)
-		if lit := f.info.Lit; lit != nil && lit.ReturnType != nil {
-			f.loc(s)
-			f.checkType(v, lit.ReturnType, returnLabel(lit))
-		}
-		f.line("return %s;", v)
+		f.ret(v, s)
 		return "uv_nil()"
 	case *ast.ExternStatement:
 		for _, es := range s.Structs {
 			f.g.externStruct(es, s.Structs)
-			f.line("S[%d] = uv_sdef(&%s);", f.mod.Decls[es.Decl].Slot, f.g.structDef(es.Decl))
+			f.line("%s = uv_sdef(&%s);", f.local(f.mod.Decls[es.Decl].Slot), f.g.structDef(es.Decl))
 		}
 		for _, fn := range s.Funcs {
-			f.line("S[%d] = u_builtin(%s, %s);", f.mod.Bindings[fn.Name].Slot, f.g.externFunc(fn), cString(fn.Name.Value))
+			f.line("%s = u_builtin(%s, %s);", f.local(f.mod.Bindings[fn.Name].Slot), f.g.externFunc(fn), cString(fn.Name.Value))
 		}
 		return "uv_nil()"
 	case *ast.StructStatement:
 		t := f.temp()
 		f.line("UValue %s = uv_sdef(&%s);", t, f.g.structDef(s))
-		f.line("S[%d] = %s;", f.mod.Decls[s].Slot, t)
+		f.line("%s = %s;", f.local(f.mod.Decls[s].Slot), t)
 		return t
 	case *ast.ImportStatement:
 		t := f.temp()
@@ -502,9 +627,10 @@ func (f *fgen) stmt(s ast.Statement) string {
 		if imp.Std != "" {
 			f.line("UValue %s = u_std_module(%s);", t, cString(imp.Std))
 		} else {
+			f.syncDepth()
 			f.line("UValue %s = mod_%d_init();", t, imp.Module.ID)
 		}
-		f.line("S[%d] = %s;", f.mod.Decls[s].Slot, t)
+		f.line("%s = %s;", f.local(f.mod.Decls[s].Slot), t)
 		return t
 	case *ast.ExpressionStatement:
 		return f.expr(s.Expression)
@@ -529,9 +655,9 @@ func (f *fgen) stmt(s ast.Statement) string {
 		f.line("for (size_t i%d = 0; i%d < k%d->len; i%d++) {", n, n, n, n)
 		f.indent++
 		f.loopBody(s, s.Body, func() {
-			f.line("S[%d] = k%d->items[i%d];", f.mod.Bindings[s.Vars[0]].Slot, n, n)
+			f.line("%s = k%d->items[i%d];", f.local(f.mod.Bindings[s.Vars[0]].Slot), n, n)
 			if len(s.Vars) == 2 {
-				f.line("S[%d] = v%d->items[i%d];", f.mod.Bindings[s.Vars[1]].Slot, n, n)
+				f.line("%s = v%d->items[i%d];", f.local(f.mod.Bindings[s.Vars[1]].Slot), n, n)
 			}
 		})
 		f.indent--
@@ -581,6 +707,7 @@ func (f *fgen) appendAssign(s *ast.AssignStatement, call *ast.CallExpression) st
 	fast, t, st := f.temp(), f.temp(), f.temp()
 	f.line("bool %s;", fast)
 	f.loc(call)
+	f.syncDepth()
 	f.line("UValue %s = u_append_assign(%s, %s, %s, &%s);", t, fn, cur, v, fast)
 	f.line("UStep %s[] = {{NULL, %s ? uv_int((int64_t)%s.as.a->len - 1) : uv_nil()}};", st, fast, t)
 	f.path = &pathAssign{steps: st, n: 1, leaf: v, cond: fast}
@@ -623,19 +750,19 @@ func (f *fgen) assign(s *ast.AssignStatement, v string) {
 
 func (f *fgen) assignChecked(s *ast.AssignStatement, sym *semantic.Symbol, lv, v string) {
 	if sym.Annot != nil && sym.Annot.Name != "any" {
-		f.loc(s)
 		if p := f.path; p != nil {
 			// the rest already fit, look at the part that changed first
 			cond := ""
 			if p.cond != "" {
 				cond = p.cond + " && "
 			}
-			f.line("if (!(%su_path_fits(&%s, %d, %s, %s)))", cond, f.g.typeDesc(sym.Annot), p.n, p.steps, p.leaf)
+			f.line("if (!(%su_path_fits(&%s, %d, %s, %s))) {", cond, f.g.typeDesc(sym.Annot), p.n, p.steps, p.leaf)
 			f.indent++
-			f.checkType(v, sym.Annot, sym.Name+" expects")
+			f.checkType(v, sym.Annot, sym.Name+" expects", s)
 			f.indent--
+			f.line("}")
 		} else {
-			f.checkType(v, sym.Annot, sym.Name+" expects")
+			f.checkType(v, sym.Annot, sym.Name+" expects", s)
 		}
 	}
 	f.line("%s = %s;", lv, v)
@@ -693,7 +820,10 @@ func (f *fgen) expr(e ast.Expression) string {
 	case *ast.FloatLiteral:
 		return fmt.Sprintf("uv_float(%s)", strconv.FormatFloat(e.Value, 'g', -1, 64)+cFloatSuffix(e.Value))
 	case *ast.StringLiteral:
-		return fmt.Sprintf("uv_str_n(%s, %d)", cString(e.Value), len(e.Value))
+		// a temporary, the value may be used more than once and this allocates
+		t := f.temp()
+		f.line("UValue %s = uv_str_n(%s, %d);", t, cString(e.Value), len(e.Value))
+		return t
 	case *ast.TemplateLiteral:
 		parts := make([]string, len(e.Parts))
 		for i, part := range e.Parts {
@@ -724,8 +854,7 @@ func (f *fgen) expr(e ast.Expression) string {
 			f.line("UValue %s = u_not(%s);", t, r)
 			return t
 		}
-		f.loc(e)
-		f.line("UValue %s = u_neg(%s);", t, r)
+		f.line("UValue %s = %s.tag == U_INT ? uv_int((int64_t)(0 - (uint64_t)%s.as.i)) : (%s, u_neg(%s));", t, r, r, f.locExpr(e), r)
 		return t
 	case *ast.InfixExpression:
 		return f.infix(e)
@@ -734,12 +863,12 @@ func (f *fgen) expr(e ast.Expression) string {
 		var callee string
 		args := []string{left}
 		if call, ok := e.Right.(*ast.CallExpression); ok {
-			callee = f.expr(call.Function)
+			callee = f.callee(call.Function, len(call.Arguments)+1)
 			for _, a := range call.Arguments {
 				args = append(args, f.expr(a))
 			}
 		} else {
-			callee = f.expr(e.Right)
+			callee = f.callee(e.Right, 1)
 		}
 		calleeExpr := e.Right
 		if call, ok := e.Right.(*ast.CallExpression); ok {
@@ -771,7 +900,7 @@ func (f *fgen) expr(e ast.Expression) string {
 		if e.Name != "" {
 			name = cString(e.Name)
 		}
-		f.line("UValue %s = u_closure(fn_%d, fr, %d, %s, %s);", t, info.ID, len(e.Parameters), name, cString(functionInspect(e)))
+		f.line("UValue %s = u_closure(fw_%d, fr, %d, %s, %s);", t, info.ID, len(e.Parameters), name, cString(functionInspect(e)))
 		return t
 	case *ast.ArrayLiteral:
 		elems := make([]string, 0, len(e.Elements))
@@ -802,7 +931,7 @@ func (f *fgen) expr(e ast.Expression) string {
 		f.matchArms(e.Arms, v, t)
 		return t
 	case *ast.CallExpression:
-		callee := f.expr(e.Function)
+		callee := f.callee(e.Function, len(e.Arguments))
 		args := make([]string, 0, len(e.Arguments))
 		for _, a := range e.Arguments {
 			args = append(args, f.expr(a))
@@ -833,13 +962,10 @@ func (f *fgen) try(e *ast.TryExpression) string {
 	f.line("u_want_result(%s);", v)
 	f.line("if (!%s.as.r->ok) {", v)
 	f.indent++
-	if lit := f.info.Lit; lit == nil {
+	if f.info.Lit == nil {
 		f.line("u_unhandled(%s);", v)
 	} else {
-		if lit.ReturnType != nil {
-			f.checkType(v, lit.ReturnType, returnLabel(lit))
-		}
-		f.line("return %s;", v)
+		f.ret(v, e)
 	}
 	f.indent--
 	f.line("}")
@@ -865,6 +991,20 @@ var fastInt = map[string]string{
 	"%": "uv_int(%[1]s.as.i %% %[2]s.as.i)",
 }
 
+// fastFloat is the same for two numbers that aren't both ints. it runs after
+// fastInt's test failed, an int division by zero or a negative int gets here
+// too, so / leaves two ints to u_binop
+var fastFloat = map[string]string{
+	"+":  "uv_float(u_num(%[1]s) + u_num(%[2]s))",
+	"-":  "uv_float(u_num(%[1]s) - u_num(%[2]s))",
+	"*":  "uv_float(u_num(%[1]s) * u_num(%[2]s))",
+	"<":  "uv_bool(u_num(%[1]s) < u_num(%[2]s))",
+	">":  "uv_bool(u_num(%[1]s) > u_num(%[2]s))",
+	"<=": "uv_bool(u_num(%[1]s) <= u_num(%[2]s))",
+	">=": "uv_bool(u_num(%[1]s) >= u_num(%[2]s))",
+	"/":  "uv_float(u_num(%[1]s) / u_num(%[2]s))",
+}
+
 func (f *fgen) infix(e *ast.InfixExpression) string {
 	op := binops[e.Operator]
 	if v, ok := foldInt(e); ok {
@@ -887,27 +1027,30 @@ func (f *fgen) infix(e *ast.InfixExpression) string {
 		f.line("} else {")
 		f.indent++
 		r := f.operand(e.Right)
-		f.loc(e)
-		f.line("%s = u_binop(%s, %s, %s);", t, op, l, r)
+		// the left side didn't decide it, so a bool on the right does
+		f.line("%s = %s.tag == U_BOOL ? %s : (%s, u_binop(%s, %s, %s));", t, r, r, f.locExpr(e), op, l, r)
 		f.indent--
 		f.line("}")
 		return t
 	}
 	r := f.operand(e.Right)
-	if fast, ok := fastInt[e.Operator]; ok {
-		cond := fmt.Sprintf("%s.tag == U_INT && %s.tag == U_INT", l, r)
-		if e.Operator == "/" || e.Operator == "%" {
-			cond += fmt.Sprintf(" && %s.as.i > 0", r)
+	// the location only matters when u_binop might fail, so only the slow
+	// path sets it
+	slow := fmt.Sprintf("(%s, u_binop(%s, %s, %s))", f.locExpr(e), op, l, r)
+	// only worth it where the C compiler can work out the tags. in a frame
+	// that lives in memory it's one more branch to carry around
+	if fast, ok := fastFloat[e.Operator]; ok && f.locals {
+		cond := fmt.Sprintf("u_is_num(%s) && u_is_num(%s)", l, r)
+		if e.Operator == "/" {
+			cond += fmt.Sprintf(" && !(%s.tag == U_INT && %s.tag == U_INT) && u_num(%s) != 0", l, r, r)
 		}
-		// the location only matters when u_binop might fail, so only the
-		// slow path sets it
-		line, col := ast.Position(e)
-		f.line("UValue %s = (%s) ? %s : (U_LOC(u_file_%d, %d, %d), u_binop(%s, %s, %s));",
-			t, cond, fmt.Sprintf(fast, l, r), f.mod.ID, line, col, op, l, r)
-		return t
+		slow = fmt.Sprintf("(%s) ? %s : %s", cond, fmt.Sprintf(fast, l, r), slow)
 	}
-	f.loc(e)
-	f.line("UValue %s = u_binop(%s, %s, %s);", t, op, l, r)
+	cond := fmt.Sprintf("%s.tag == U_INT && %s.tag == U_INT", l, r)
+	if e.Operator == "/" || e.Operator == "%" {
+		cond += fmt.Sprintf(" && %s.as.i > 0", r)
+	}
+	f.line("UValue %s = (%s) ? %s : %s;", t, cond, fmt.Sprintf(fastInt[e.Operator], l, r), slow)
 	return t
 }
 
@@ -972,20 +1115,22 @@ func intLiteral(v int64) string {
 
 func (f *fgen) call(node ast.Node, calleeExpr ast.Expression, callee string, args []string) string {
 	t := f.temp()
+	if info := f.directCallee(calleeExpr, len(args)); info != nil {
+		// same checks u_call would make, minus the ones the checker already
+		// proved: it's a function and the argument count fits
+		f.line("if (depth >= U_MAX_DEPTH) { %s; u_panic(\"maximum call depth exceeded\"); }", f.locExpr(node))
+		f.checkArgs(info.Lit, args, node)
+		ret := repOf(info.Lit.ReturnType)
+		f.line("%s r%s = %s;", ret.ctype, t, f.rawCall(info, callee, "depth + 1", args))
+		f.line("UValue %s = %s;", t, ret.wrap("r"+t))
+		return t
+	}
 	f.loc(node)
 	argv := "NULL"
 	if len(args) > 0 {
 		argv = "(UValue[]){" + strings.Join(args, ", ") + "}"
 	}
-	if info := f.directCallee(calleeExpr, len(args)); info != nil {
-		// same checks u_call would make, minus the ones the checker already
-		// proved: it's a function and the argument count fits
-		f.line("if (u_depth >= U_MAX_DEPTH) u_panic(\"maximum call depth exceeded\");")
-		f.line("u_depth++;")
-		f.line("UValue %s = fn_%d(%s.as.fn->env, %d, %s);", t, info.ID, callee, len(args), argv)
-		f.line("u_depth--;")
-		return t
-	}
+	f.syncDepth()
 	f.line("UValue %s = u_call(%s, %d, %s);", t, callee, len(args), argv)
 	return t
 }
@@ -1017,6 +1162,31 @@ func (f *fgen) place(e ast.Expression) string {
 // a condition. operators always make a new value, they never hand an operand
 // on, so nothing escapes
 func (f *fgen) operand(e ast.Expression) string { return f.place(e) }
+
+// callee evaluates what a call calls. for a direct callee that's the frame
+// it closes over, the one its binding lives in
+func (f *fgen) callee(e ast.Expression, argc int) string {
+	info := f.directCallee(e, argc)
+	if info == nil {
+		return f.expr(e)
+	}
+	if !f.inside(info) {
+		// fails when the call runs before the function's declaration
+		f.place(e)
+	}
+	return f.frame(f.mod.Refs[e.(*ast.Identifier)].Candidates[0].Depth)
+}
+
+// inside reports whether the current code is part of fn, which can only run
+// once fn is bound
+func (f *fgen) inside(fn *semantic.FuncInfo) bool {
+	for i := f.info; i != nil; i = i.Parent {
+		if i == fn {
+			return true
+		}
+	}
+	return false
+}
 
 // directCallee returns the function a call is known to reach, if any. that's
 // a plain name bound once to a function literal with nothing else it could
@@ -1076,7 +1246,7 @@ func (f *fgen) pattern(p ast.Pattern, value, ok string) {
 	switch p := p.(type) {
 	case *ast.WildcardPattern:
 	case *ast.BindingPattern:
-		f.line("if (%s) S[%d] = %s;", ok, f.mod.Bindings[p.Name].Slot, value)
+		f.line("if (%s) %s = %s;", ok, f.local(f.mod.Bindings[p.Name].Slot), value)
 	case *ast.ValuePattern:
 		f.line("if (%s) {", ok)
 		f.indent++
@@ -1100,7 +1270,7 @@ func (f *fgen) pattern(p ast.Pattern, value, ok string) {
 			f.line("}")
 		}
 		if p.Rest != nil {
-			f.line("if (%s) S[%d] = uv_arrv(u_arr_tail(%s.as.a, %d));", ok, f.mod.Bindings[p.Rest].Slot, value, len(p.Elements))
+			f.line("if (%s) %s = uv_arrv(u_arr_tail(%s.as.a, %d));", ok, f.local(f.mod.Bindings[p.Rest].Slot), value, len(p.Elements))
 		}
 	case *ast.ResultPattern:
 		f.line("if (%s) %s = %s.tag == U_RES && %s.as.r->ok == %t;", ok, ok, value, value, p.Ok)

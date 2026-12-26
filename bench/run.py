@@ -1,9 +1,9 @@
 # compares C, Unda native, Python and the Unda interpreter on the programs in
-# this directory. run from the repo root: python3 bench/run.py
+# this directory. run from the repo root: python3 -P bench/run.py
 import os, shutil, subprocess, sys, tempfile, time
 
 here = os.path.dirname(os.path.abspath(__file__))
-programs = ["fib", "primes", "collections", "words", "hello"]
+programs = ["fib", "fib_typed", "primes", "collections", "words", "hello"]
 slow = {"words"}
 
 
@@ -27,14 +27,16 @@ def main():
     print(f"{'benchmark':<12} {'C':>9} {'native':>9} {'python':>9} {'interp':>9}   (ms)")
     for name in programs:
         src = os.path.join(here, name)
+        # same program with types, so the same C and Python to compare with
+        other = src.removesuffix("_typed")
         runs = 3 if name in slow else 7
         row = {}
-        if os.path.exists(src + ".c"):
-            subprocess.run([cc, "-O2", "-o", f"{tmp}/{name}.c.bin", src + ".c"], check=True)
+        if os.path.exists(other + ".c"):
+            subprocess.run([cc, "-O2", "-o", f"{tmp}/{name}.c.bin", other + ".c"], check=True)
             row["C"] = best([f"{tmp}/{name}.c.bin"], runs)
         subprocess.run([unda, "build", src + ".unda", "-o", f"{tmp}/{name}.native"], check=True)
         row["native"] = best([f"{tmp}/{name}.native"], runs)
-        row["python"] = best([sys.executable, src + ".py"], runs)
+        row["python"] = best([sys.executable, "-P", other + ".py"], runs)
         row["interp"] = best([unda, "run", src + ".unda"], 1 if name in slow else 3)
         outputs = {k: v[1] for k, v in row.items()}
         if len(set(outputs.values())) != 1:

@@ -146,21 +146,23 @@ Wall-clock time in milliseconds, best of several runs, including process start. 
 
 | benchmark | C (`-O2`) | **Unda native** | Python 3.14 | Unda interp |
 |---|---:|---:|---:|---:|
-| `fib(32)`, recursive calls | 3.1 | **28** | 235 | 2144 |
-| primes below 300000, nested loops | 21.5 | **28** | 1659 | 3060 |
-| map, filter and reduce over 1M ints | 12.7 | **59** | 186 | 465 |
-| 200000 updates to a 1000-key map | — | **86** | 104 | 250 |
-| `hello` (startup) | 0.5 | **0.8** | 15.0 | 1.9 |
+| `fib(32)`, recursive calls | 3.0 | **17.6** | 219 | 1664 |
+| `fib(32)` with types | 2.8 | **3.6** | 228 | 1993 |
+| primes below 300000, nested loops | 21.2 | **24.4** | 1195 | 2624 |
+| map, filter and reduce over 1M ints | 4.2 | **31.2** | 154 | 342 |
+| 200000 updates to a 1000-key map | — | **59.8** | 67 | 209 |
+| `hello` (startup) | 0.4 | **0.5** | 8.4 | 1.2 |
 
-<sub>AMD Ryzen 5 5600, Linux, gcc 16.2, Go 1.26. Native times exclude compilation: `unda build` takes about 0.6 s, most of it compiling the C runtime. Peak memory for the map/filter/reduce run: C 20 MB, Unda native 55 MB, Python 65 MB, Unda interp 116 MB. The programs are in [`bench/`](./bench).</sub>
+<sub>AMD Ryzen 5 5600, Linux, gcc 16.2, Go 1.27. Native times exclude compilation: `unda build` takes about 0.5 s, most of it compiling the C runtime. Peak memory for the map/filter/reduce run: C 20 MB, Unda native 55 MB, Python 65 MB, Unda interp 116 MB. The programs are in [`bench/`](./bench).</sub>
 
 What the numbers say:
-- **Loops over integers run close to C** (primes: 28 ms against 21.5). The generated C does integer arithmetic inline.
-- **Function calls cost about 8x C.** Every value is a tagged 16-byte struct, and each call sets up a frame, records its source location and counts depth for the recursion limit. Still about 8x faster than Python.
+- **Typed functions run at about C speed.** `int`, `float` and `bool` parameters and results are plain C values, and the C compiler drops the type tags inside. `fn fib(n: int) -> int` is within 1.3x of C here and within 1.15x on longer runs.
+- **Untyped calls cost about 6x C.** Every value is a tagged 16-byte struct there. Still more than 10x faster than Python.
+- **Loops over integers run close to C** (primes: 24.4 ms against 21.2). The generated C does integer arithmetic inline. Code at the top level of a file keeps its variables in memory, so a hot loop is best put in a function.
 - **Updating a map or array in a loop is as fast as in Python**, even though they are values. An update changes the value in place when nothing else holds it and copies it otherwise, so no other holder ever sees the change. The same goes for growing an array with `xs = arrays.append(xs, v)`: a million appends take about 30 ms natively.
 - **The interpreter is slower than CPython** on calls and loops. It is meant for the REPL and quick runs; `unda build` is the fast path.
 
-Compiling typed functions to plain C types and cheaper calls are the next steps, see the [roadmap](./ROADMAP.md).
+Shorter builds and callbacks from C are the next steps, see the [roadmap](./ROADMAP.md).
 
 ## Status and limitations
 
@@ -220,7 +222,7 @@ runtime error: main.unda:6:20: type mismatch: INTEGER + STRING
 
 `unda build` lowers the program to C and compiles it with the system C compiler. The native executable behaves like the interpreter: same output formatting, same error messages and locations, and the same standard library. The test suite enforces this by running every program through both backends and comparing stdout, stderr, and the exit code.
 
-The generated code does integer arithmetic and comparisons inline and calls functions declared with `fn` directly, falling back to the general (and error-reporting) path only when it has to, so it runs well ahead of the interpreter: about 9x faster than Python 3.14 on recursive calls and 45x on integer loops in our measurements.
+The generated code does integer arithmetic and comparisons inline and calls functions declared with `fn` directly, falling back to the general (and error-reporting) path only when it has to, so it runs well ahead of the interpreter. Parameters and results declared `int`, `float` or `bool` are passed as plain C values, see [Performance](#performance).
 
 Native executables free unused memory with a conservative mark-and-sweep garbage collector. It runs once the program has allocated more than its live heap (at least 8 MiB); set `UNDA_GC_THRESHOLD=<bytes>` to change the minimum.
 
