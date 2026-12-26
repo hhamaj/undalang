@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -41,7 +42,7 @@ func GenerateC(prog *semantic.Program) (string, error) {
 		return "", fmt.Errorf("cannot generate C for a program with errors")
 	}
 	g := &gen{prog: prog, builtins: map[string]bool{}, types: map[string]string{},
-		sdefs: map[*ast.StructStatement]string{}, cstructs: map[string]string{}}
+		sdefs: map[*ast.StructStatement]string{}, cstructs: map[string]string{}, globals: map[int]map[global]bool{}}
 	for _, mod := range prog.Modules {
 		g.module(mod)
 	}
@@ -60,28 +61,36 @@ func GenerateC(prog *semantic.Program) (string, error) {
 		fmt.Fprintf(&out, "static const char u_file_%d[] = %s;\n", mod.ID, cString(mod.File))
 	}
 	for _, name := range sortedSet(g.builtins) {
-		fmt.Fprintf(&out, "static UValue g_builtin_%s;\n", name)
+		fmt.Fprintf(&out, "static U_TLS UValue g_builtin_%s;\n", name)
 	}
 	out.WriteString(g.decls.String())
 	out.WriteString("\n")
 	out.WriteString(g.defs.String())
-	// static storage that can hold heap values is a GC root
+	// static storage that can hold heap values is a GC root. unui copies
+	// these to the threads it starts, so each has to be made of UValues
 	out.WriteString("static void u_register_roots(void) {\n")
-	if ui {
-		// layouts and styles are found next to the program's source
-		fmt.Fprintf(&out, "    ui_dir = %s;\n", cString(prog.Main.Dir))
-	}
 	for _, mod := range prog.Modules {
-		fmt.Fprintf(&out, "    u_gc_add_root(mod_%d_slots, sizeof mod_%d_slots);\n", mod.ID, mod.ID)
+		fmt.Fprintf(&out, "    u_gc_add_module(&mod_%d_frame, mod_%d_slots, sizeof mod_%d_slots);\n", mod.ID, mod.ID, mod.ID)
 		if mod != prog.Main {
 			fmt.Fprintf(&out, "    u_gc_add_root(&mod_%d_value, sizeof mod_%d_value);\n", mod.ID, mod.ID)
+			fmt.Fprintf(&out, "    u_gc_add_root(&mod_%d_done, sizeof mod_%d_done);\n", mod.ID, mod.ID)
 		}
 	}
 	for _, name := range sortedSet(g.builtins) {
 		fmt.Fprintf(&out, "    u_gc_add_root(&g_builtin_%s, sizeof g_builtin_%s);\n", name, name)
 	}
 	out.WriteString("}\n")
-	fmt.Fprintf(&out, "static UValue u_program_main(void) {\n    return mod_%d_body();\n}\n", prog.Main.ID)
+	if ui {
+		g.globalRefs(&out)
+	}
+	out.WriteString("static UValue u_program_main(void) {\n")
+	if ui {
+		out.WriteString("    ui_globals = fn_globals;\n")
+		// layouts and styles are found next to the program's source
+		fmt.Fprintf(&out, "    ui_dir = %s;\n", cString(prog.Main.Dir))
+		out.WriteString("    ui_roots = u_gc_root_count;\n")
+	}
+	fmt.Fprintf(&out, "    return mod_%d_body();\n}\n", prog.Main.ID)
 	return out.String(), nil
 }
 
@@ -111,6 +120,9 @@ type gen struct {
 	// UStructDef, and for extern structs the C typedef
 	sdefs    map[*ast.StructStatement]string
 	cstructs map[string]string
+	// globals holds what each function uses of the modules' storage, by
+	// function id
+	globals map[int]map[global]bool
 }
 
 var cTypeNames = map[string]string{
@@ -247,8 +259,8 @@ func (g *gen) externFunc(fn *ast.ExternFunc) string {
 
 func (g *gen) module(mod *semantic.Module) {
 	top := mod.Top
-	fmt.Fprintf(&g.decls, "static UValue mod_%d_slots[%d];\n", mod.ID, max(top.NumSlots, 1))
-	fmt.Fprintf(&g.decls, "static UFrame mod_%d_frame = {NULL, mod_%d_slots};\n", mod.ID, mod.ID)
+	fmt.Fprintf(&g.decls, "static U_TLS UValue mod_%d_slots[%d];\n", mod.ID, max(top.NumSlots, 1))
+	fmt.Fprintf(&g.decls, "static U_TLS UFrame mod_%d_frame;\n", mod.ID)
 	fmt.Fprintf(&g.decls, "static UValue mod_%d_body(void);\n", mod.ID)
 	for _, fn := range mod.Funcs {
 		fmt.Fprintf(&g.decls, "static %s;\nstatic UValue fw_%d(UFrame *up, int argc, UValue *argv);\n", prototype(fn), fn.ID)
@@ -279,10 +291,10 @@ func (g *gen) module(mod *semantic.Module) {
 			slotsExpr = fmt.Sprintf("mod_%d_slotidx", mod.ID)
 		}
 		fmt.Fprintf(&g.decls, "static UValue mod_%d_init(void);\n", mod.ID)
-		fmt.Fprintf(&g.decls, "static bool mod_%d_done;\nstatic UValue mod_%d_value;\n", mod.ID, mod.ID)
+		fmt.Fprintf(&g.decls, "static U_TLS UValue mod_%d_done, mod_%d_value;\n", mod.ID, mod.ID)
 		fmt.Fprintf(&g.defs, `static UValue mod_%[1]d_init(void) {
-    if (mod_%[1]d_done) return mod_%[1]d_value;
-    mod_%[1]d_done = true;
+    if (mod_%[1]d_done.tag) return mod_%[1]d_value;
+    mod_%[1]d_done = uv_bool(true);
     mod_%[1]d_body();
     mod_%[1]d_value = u_module_from_frame(%[2]s, %[3]d, %[4]s, %[5]s, &mod_%[1]d_frame);
     return mod_%[1]d_value;
@@ -558,6 +570,58 @@ func (f *fgen) local(slot int) string {
 	return fmt.Sprintf("S[%d]", slot)
 }
 
+// global is a value in a module's static storage: one of its slots, or slot 0
+// of mod_N_value or mod_N_done
+type global struct {
+	mod  int
+	part string
+	slot int
+}
+
+// usesGlobal notes that the current function reads or writes g, and with it
+// the functions around it, since running those creates this one
+func (f *fgen) usesGlobal(g global) {
+	for fn := f.info; fn != nil; fn = fn.Parent {
+		if fn.Lit == nil {
+			continue
+		}
+		if f.g.globals[fn.ID] == nil {
+			f.g.globals[fn.ID] = map[global]bool{}
+		}
+		f.g.globals[fn.ID][g] = true
+	}
+}
+
+// globalRefs emits which globals each function uses. unui.start copies those
+// to the new thread instead of every variable of the program
+func (g *gen) globalRefs(out *strings.Builder) {
+	// the index of each root, in the order u_register_roots adds them
+	roots := map[string]int{}
+	for _, mod := range g.prog.Modules {
+		roots[fmt.Sprint(mod.ID, "slots")] = len(roots)
+		if mod != g.prog.Main {
+			roots[fmt.Sprint(mod.ID, "value")] = len(roots)
+			roots[fmt.Sprint(mod.ID, "done")] = len(roots)
+		}
+	}
+	var ids []int
+	for id := range g.globals {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	var table strings.Builder
+	for _, id := range ids {
+		var refs []string
+		for ref := range g.globals[id] {
+			refs = append(refs, fmt.Sprintf("{%d, %d}", roots[fmt.Sprint(ref.mod, ref.part)], ref.slot))
+		}
+		sort.Strings(refs)
+		fmt.Fprintf(out, "static const UiGlobal fn_%d_globals[] = {%s};\n", id, strings.Join(refs, ", "))
+		fmt.Fprintf(&table, "    {fw_%d, %d, fn_%d_globals},\n", id, len(refs), id)
+	}
+	fmt.Fprintf(out, "static const UiFnGlobals fn_globals[] = {\n%s    {NULL, 0, NULL}};\n", table.String())
+}
+
 // frame is the UFrame depth frames up. frame 0 only exists when a closure
 // might point at it
 func (f *fgen) frame(depth int) string {
@@ -573,6 +637,9 @@ func (f *fgen) frame(depth int) string {
 }
 
 func (f *fgen) slot(c semantic.Candidate) string {
+	if c.Sym.Level == 0 {
+		f.usesGlobal(global{f.mod.ID, "slots", c.Sym.Slot})
+	}
 	if c.Depth == 0 {
 		return f.local(c.Sym.Slot)
 	}
@@ -656,6 +723,8 @@ func (f *fgen) stmt(s ast.Statement) string {
 		} else {
 			f.syncDepth()
 			f.line("UValue %s = mod_%d_init();", t, imp.Module.ID)
+			f.usesGlobal(global{imp.Module.ID, "value", 0})
+			f.usesGlobal(global{imp.Module.ID, "done", 0})
 		}
 		f.line("%s = %s;", f.local(f.mod.Decls[s].Slot), t)
 		return t

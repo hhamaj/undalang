@@ -153,6 +153,16 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
 
 - Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
 - Styles are valid CSS and lay out like in Chromium. Supported so far: tag, class, id, descendant and `>` selectors, `:hover`, `:focus`, `:active`, `:disabled`, `:first-child`, `:last-child`, `:root`, custom properties with `var()`, block and inline layout, flexbox, sizes in `px`, `%`, `em`, `rem`, `vw`, `vh`, margins, padding, borders, `border-radius`, colors, fonts, `text-align`, `text-decoration`, `overflow` and `cursor`. Anything else is an error, not silently skipped.
+- `unui.start(win, work, arg, "loaded")` runs `work(arg)` in the background, the window stays responsive meanwhile. The result goes to the handler named `loaded`, as `ok(value)` or `err(message)`. If `work` returns a result itself, like the `try_` builtins do, it arrives as it is:
+
+  ```unda
+  fn open(s: State) -> State { unui.start(win, try_read_file, s.path, "loaded"); s }
+  fn loaded(s: State, r) -> State {
+      match r { ok(text) -> State(s.path, text), err(e) -> State(s.path, e) }
+  }
+  ```
+
+  Background work shares nothing with the window: it gets copies of its argument and of the variables it uses, and changes to those stay in the background. It can't use the `unui` functions. Closing the window doesn't wait for it.
 - `unui.run` returns the last state once the window closes.
 
 Not there yet: images, grid, positioning, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
@@ -168,7 +178,7 @@ Code written in Unda can't corrupt memory. This is what each kind of memory bug 
 | Buffer overflow | Every `mem.get_*` / `mem.set_*` is bounds checked: `offset 20 is out of range for a 16 byte buffer`. Values must fit the type (`set_i8` of 300 is an error). |
 | Use of a freed buffer, double free | `mem.free` marks the buffer; any later use, including passing it to C, is a runtime error. |
 | Integer overflow | Defined: wraps around, the same in both backends. Never undefined behavior. |
-| Data races | Not possible, programs are single-threaded. |
+| Data races | Not possible. Only `unui.start` runs code on another thread, and it works on copies. |
 | Uninitialized memory | Not observable. Bindings need a value, `mem.alloc` zeroes. |
 
 > [!WARNING]
@@ -629,7 +639,7 @@ Standard modules:
 - `process`: `args` (the program's arguments), `env`, `run`, `try_run`
 - `mem`: `alloc`, `free`, `size`, `get_`/`set_` for `i8`…`u64`, `f32`, `f64`, `cstring`
 - `bits`: `and`, `or`, `xor`, `not`, `shl`, `shr` (keeps the sign), `ushr` (fills with zeros), `count` (set bits), all on the 64 bits of an int
-- `unui`: `window`, `load_layout`, `load_style`, `run`, see [Desktop apps](#desktop-apps) (native only)
+- `unui`: `window`, `load_layout`, `load_style`, `run`, `start`, see [Desktop apps](#desktop-apps) (native only)
 - `os`: `exit`, `exists`, `is_dir`, `list_dir`, `mkdir`, `remove`, `cwd`, `getpid`, plus `try_list_dir`, `try_mkdir` and `try_remove`
 - `shell`: `run`, `try_run`
 

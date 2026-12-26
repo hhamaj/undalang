@@ -141,6 +141,80 @@ func TestUITodo(t *testing.T) {
 	}
 }
 
+// background work gets copies: what it changes stays there, closures and
+// buffers survive the trip, failures arrive as err
+func TestUIBackgroundWork(t *testing.T) {
+	dir := t.TempDir()
+	html := filepath.Join(dir, "a.html")
+	if err := os.WriteFile(html, []byte(`<button onclick="go">go</button>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "mem" as mem
+import "process" as process
+let base = [1, 2, 3]
+let mut total = 10
+let shared = mem.alloc(8)
+mem.set_i32(shared, 0, 7)
+fn counter() { let mut n = 100; fn() { n = n + 1; n } }
+let next = counter()
+fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn work(n: int) {
+    total = total + 5
+    next()
+    return [fib(n), total, next(), len(base), mem.get_i32(shared, 0)]
+}
+fn grow(n: int) {
+    let mut xs = []
+    for i in arrays.range(0, n) { xs = arrays.append(xs, {"k": "v${i}"}) }
+    return [len(xs), xs[n - 1]]
+}
+fn bad(xs) { xs[10] }
+fn closure(k) { let c = counter(); c(); fn() { c() + k + len(base) } }
+fn buffer(n) { let b = mem.alloc(8); mem.set_i32(b, 4, n); b }
+fn nested(x) { unui.start(win, fib, 1, "got") }
+fn endless(n) { endless(n + 1) }
+fn add(s, line: string) { let mut t = s; t["log"] = arrays.append(s["log"], line); t }
+fn show(s, r) { add(s, "${r}") }
+fn call(s, r) { match r { ok(f) -> add(s, "closure ${f()} ${f()}"), err(e) -> add(s, e) } }
+fn read(s, r) { match r { ok(b) -> add(s, "buffer ${mem.get_i32(b, 4)}"), err(e) -> add(s, e) } }
+fn go(s) {
+    unui.start(win, work, 20, "show")
+    unui.start(win, grow, 5000, "show")
+    unui.start(win, bad, [1], "show")
+    unui.start(win, closure, 5, "call")
+    unui.start(win, buffer, 42, "read")
+    unui.start(win, nested, 0, "show")
+    unui.start(win, endless, 0, "show")
+    unui.start(win, try_read_file, "/nope", "show")
+    s
+}
+let win = unui.window("test", 300, 200)
+unui.load_layout(win, process.args()[0])
+unui.start(win, fib, 15, "show")
+let last = unui.run(win, {"log": []}, {"go": go, "show": show, "call": call, "read": read})
+for line in arrays.sort(last["log"]) { println(line) }
+println(total, next(), mem.get_i32(shared, 0))
+`)
+	want := `buffer 42
+closure 110 111
+err(app.unda:22:16: index 10 out of range for an array of length 1)
+err(app.unda:25:21: unui.start can't be used in background work)
+err(app.unda:26:17: maximum call depth exceeded)
+err(try_read_file failed for "/nope": open /nope: no such file or directory)
+ok(610)
+ok([5000, {k: v4999}])
+ok([6765, 15, 102, 3, 7])
+10 101 7
+`
+	out, errOut := runUI(exe, "click button; jobs", html)
+	out = strings.ReplaceAll(out, filepath.Dir(exe)+"/", "")
+	if out != want || errOut != "" {
+		t.Errorf("got\n%s%swant\n%s", out, errOut, want)
+	}
+}
+
 // saving a file updates the running program and keeps its state, a broken
 // file keeps the old screen
 func TestUIReload(t *testing.T) {

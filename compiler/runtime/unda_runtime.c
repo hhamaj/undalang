@@ -9,6 +9,17 @@
  */
 #define _GNU_SOURCE
 #pragma GCC diagnostic ignored "-Wunused-function"
+
+/*
+ * state every thread that runs Unda code has for itself, down to the heap and
+ * the program's own variables. only unui starts such threads, other programs
+ * have a single one
+ */
+#ifdef UNDA_UI
+#define U_TLS _Thread_local
+#else
+#define U_TLS
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -74,17 +85,17 @@ struct UMod { const char *name; int count; const char **names; UValue *values; }
 
 /* errors and locations */
 
-static const char *u_file = NULL;
-static int u_line = 0, u_col = 0;
-static int u_depth = 0;
+static U_TLS const char *u_file = NULL;
+static U_TLS int u_line = 0, u_col = 0;
+static U_TLS int u_depth = 0;
 static int u_argc = 0;
 static char **u_argv = NULL;
 #define U_MAX_DEPTH 10000
 #define U_LOC(f, l, c) (u_file = (f), u_line = (l), u_col = (c))
 
 /* the unui module sets this so a broken template doesn't end the program */
-static jmp_buf *u_panic_jmp = NULL;
-static char *u_panic_text = NULL;
+static U_TLS jmp_buf *u_panic_jmp = NULL;
+static U_TLS char *u_panic_text = NULL;
 
 static void u_panic(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void u_panic(const char *fmt, ...) {
@@ -151,25 +162,34 @@ typedef struct { size_t size; size_t mark; } UGcHeader;
 #define U_GC_HDR sizeof(UGcHeader)
 #define U_GC_HEADER(p) ((UGcHeader *)((char *)(p) - U_GC_HDR))
 
-typedef struct { char *start; size_t size; } UGcRoot;
+/* frame: set when the root is the slots of a module, see u_gc_add_module */
+typedef struct { char *start; size_t size; UFrame *frame; } UGcRoot;
 
-static char **u_gc_blocks = NULL;
-static size_t u_gc_count = 0, u_gc_cap = 0, u_gc_sorted = 0; /* the first u_gc_sorted blocks survived a collection and are in order */
-static char **u_gc_work = NULL;
-static size_t u_gc_work_len = 0, u_gc_work_cap = 0;
-static UGcRoot *u_gc_roots = NULL;
-static size_t u_gc_root_count = 0;
-static size_t u_gc_allocated = 0, u_gc_threshold = (size_t)8 << 20, u_gc_min = (size_t)8 << 20;
-static char *u_stack_hi = NULL;
-static bool u_gc_enabled = false;
-static size_t u_gc_collections = 0;
-static int64_t u_gc_worst = 0; /* the longest collection in ns */
+static U_TLS char **u_gc_blocks = NULL;
+static U_TLS size_t u_gc_count = 0, u_gc_cap = 0, u_gc_sorted = 0; /* the first u_gc_sorted blocks survived a collection and are in order */
+static U_TLS char **u_gc_work = NULL;
+static U_TLS size_t u_gc_work_len = 0, u_gc_work_cap = 0;
+static U_TLS UGcRoot *u_gc_roots = NULL;
+static U_TLS size_t u_gc_root_count = 0;
+static U_TLS size_t u_gc_allocated = 0, u_gc_threshold = (size_t)8 << 20, u_gc_min = (size_t)8 << 20;
+static U_TLS char *u_stack_hi = NULL;
+static U_TLS bool u_gc_enabled = false;
+static U_TLS size_t u_gc_collections = 0;
+static U_TLS int64_t u_gc_worst = 0; /* the longest collection in ns */
 
 static void u_gc_add_root(void *start, size_t size) {
     u_gc_roots = u_xrealloc(u_gc_roots, (u_gc_root_count + 1) * sizeof(UGcRoot));
     u_gc_roots[u_gc_root_count].start = start;
     u_gc_roots[u_gc_root_count].size = size;
+    u_gc_roots[u_gc_root_count].frame = NULL;
     u_gc_root_count++;
+}
+
+/* connects a module's frame to its slots, which are a root */
+static void u_gc_add_module(UFrame *frame, UValue *slots, size_t size) {
+    frame->slots = slots;
+    u_gc_add_root(slots, size);
+    u_gc_roots[u_gc_root_count - 1].frame = frame;
 }
 
 static int u_gc_cmp(const void *a, const void *b) {
@@ -1207,8 +1227,8 @@ static UValue u_call_named(UValue f, int argc, UValue *argv, const char **names)
  * while a try_ builtin runs u_fail_jmp is set and the failure jumps back to
  * it so it can return err(message) instead
  */
-static jmp_buf *u_fail_jmp = NULL;
-static char *u_fail_text = NULL;
+static U_TLS jmp_buf *u_fail_jmp = NULL;
+static U_TLS char *u_fail_text = NULL;
 
 static void u_failf(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void u_failf(const char *fmt, ...) {
@@ -2553,7 +2573,7 @@ static UValue u_run_command(const char *who, char **cargv) {
     char *exe = u_lookpath(cargv[0], &err);
     if (!exe) u_failf("%s failed: %s: ", who, err.buf);
     int fds[2];
-    if (pipe(fds) != 0) u_failf("%s failed: pipe: %s", who, strerror(errno));
+    if (pipe2(fds, O_CLOEXEC) != 0) u_failf("%s failed: pipe: %s", who, strerror(errno));
     fflush(stdout);
     fflush(stderr);
     pid_t pid = fork();
@@ -3204,7 +3224,7 @@ static const UBuiltinDef u_shell_defs[] = {
     {"run", ush_run, "shell.run"}, {"try_run", ush_try_run, "shell.try_run"}, {NULL, NULL, NULL}};
 
 #ifdef UNDA_UI
-static const UBuiltinDef u_ui_defs[5]; /* unda_unui.c */
+static const UBuiltinDef u_ui_defs[6]; /* unda_unui.c */
 #endif
 
 static UValue u_std_module(const char *name) {
@@ -3286,14 +3306,29 @@ static UValue u_module_from_frame(const char *name, int count, const char **name
 __attribute__((noinline)) static UValue u_program_main(void);
 static void u_register_roots(void);
 
-static void *u_main_thread(void *arg) {
-    (void)arg;
-    volatile char top = 0;
-    u_stack_hi = (char *)&top;
+/* prepares the calling thread for running Unda code, top is where its stack starts */
+static void u_thread_init(char *top) {
+    u_stack_hi = top;
     const char *threshold = getenv("UNDA_GC_THRESHOLD");
     if (threshold && atol(threshold) > 0) u_gc_min = u_gc_threshold = (size_t)atol(threshold);
     u_register_roots();
     u_gc_enabled = true;
+}
+
+/* starts a thread with a stack big enough for deep (bounded) recursion */
+static bool u_thread_start(pthread_t *th, void *(*run)(void *), void *arg) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+    int err = pthread_create(th, &attr, run, arg);
+    pthread_attr_destroy(&attr);
+    return err == 0;
+}
+
+static void *u_main_thread(void *arg) {
+    (void)arg;
+    volatile char top = 0;
+    u_thread_init((char *)&top);
     u_program_main();
     fflush(stdout);
     if (getenv("UNDA_GC_STATS"))
@@ -3304,12 +3339,8 @@ static void *u_main_thread(void *arg) {
 int main(int argc, char **argv) {
     u_argc = argc;
     u_argv = argv;
-    /* run on a thread with a big stack so deep (bounded) recursion fits */
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)1 << 30);
     pthread_t th;
-    if (pthread_create(&th, &attr, u_main_thread, NULL) != 0) {
+    if (!u_thread_start(&th, u_main_thread, NULL)) {
         u_main_thread(NULL);
         return 0;
     }

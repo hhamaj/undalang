@@ -11,6 +11,7 @@
  * kept alive by ui_held and ui_state, which are GC roots
  */
 #include <SDL3/SDL.h>
+#include <semaphore.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -895,6 +896,7 @@ typedef struct {
     float mx, my;
     UiKeep *keep;
     char *error;
+    int running; /* background jobs whose result isn't in yet */
     bool dirty, quit, moved;
     int cursor;
     SDL_Cursor *cursors[3];
@@ -2524,6 +2526,256 @@ static void ui_gc(bool idle) {
     if (u_gc_allocated >= u_gc_threshold / (idle ? 8 : 2) && !SDL_PollEvent(NULL)) u_gc_collect();
 }
 
+/*
+ * background work
+ *
+ * unui.start runs a function on a thread of its own. threads share no Unda
+ * values: a new one starts with copies of the argument and of the variables
+ * the function uses, has its own heap and GC, and its result is copied back.
+ * so there are no data races and no collection waits for another thread.
+ *
+ * a copy is made while the thread it's taken from waits on a semaphore
+ */
+
+/* what a copied block holds */
+typedef enum { C_BYTES, C_VALUES, C_ARR, C_MAP, C_FN, C_MOD, C_RES, C_STRUCT, C_BUF, C_FRAME } UiCopyKind;
+typedef struct { const void *from; void *to; bool buf; } UiCopied;
+typedef struct {
+    UiCopied *seen; /* hash table, keeps sharing and cycles as they are */
+    size_t nseen, cap;
+    struct { void *p; UiCopyKind kind; } *work;
+    size_t nwork, capwork;
+    bool move; /* mem buffers change owner instead of getting copied */
+    const UGcRoot *globals; /* where the variables that functions use get copied from */
+} UiCopy;
+
+/* the variables each function uses, emitted by the compiler: a GC root and a slot in it */
+typedef struct { int root, slot; } UiGlobal;
+typedef struct { UCode code; int n; const UiGlobal *globals; } UiFnGlobals;
+static const UiFnGlobals *ui_globals;
+static size_t ui_roots = 0; /* how many GC roots are the program's, they come first */
+static U_TLS bool ui_background = false;
+
+static UiCopied *ui_copied(UiCopy *c, const void *p) {
+    size_t i = ((uintptr_t)p >> 3) * 0x9E3779B97F4A7C15ull & (c->cap - 1);
+    while (c->seen[i].from && c->seen[i].from != p) i = (i + 1) & (c->cap - 1);
+    return &c->seen[i];
+}
+
+static void ui_copy_note(UiCopy *c, const void *from, void *to, bool buf) {
+    if (c->nseen * 2 >= c->cap) {
+        UiCopied *old = c->seen;
+        size_t n = c->cap;
+        c->cap = n ? n * 2 : 1024;
+        c->seen = u_xalloc(c->cap * sizeof *c->seen);
+        for (size_t i = 0; i < n; i++) if (old[i].from) *ui_copied(c, old[i].from) = old[i];
+        free(old);
+    }
+    *ui_copied(c, from) = (UiCopied){from, to, buf};
+    c->nseen++;
+}
+
+/* copies one GC block, what it points to follows in ui_copy_rest */
+static void *ui_copy_block(UiCopy *c, const void *p, UiCopyKind kind) {
+    if (!p) return NULL;
+    UiCopied *done = ui_copied(c, p);
+    if (done->from) return done->to;
+    size_t size = U_GC_HEADER(p)->size;
+    void *to = u_alloc(size);
+    memcpy(to, p, size);
+    ui_copy_note(c, p, to, kind == C_BUF);
+    if (kind == C_BYTES) return to;
+    if (kind == C_BUF) {
+        UBuf *b = to, *old = (UBuf *)p;
+        if (b->freed) return to;
+        if (c->move) { old->data = NULL; old->freed = true; return to; }
+        b->data = u_xalloc(b->size);
+        if (b->size) memcpy(b->data, old->data, b->size);
+    }
+    if (c->nwork == c->capwork) {
+        c->capwork = c->capwork ? c->capwork * 2 : 1024;
+        c->work = u_xrealloc(c->work, c->capwork * sizeof *c->work);
+    }
+    c->work[c->nwork].p = to;
+    c->work[c->nwork++].kind = kind;
+    return to;
+}
+
+static UValue ui_copy_value(UiCopy *c, UValue v) {
+    UiCopyKind kind;
+    switch (v.tag) {
+    case U_STR: kind = C_BYTES; break;
+    case U_ARR: kind = C_ARR; break;
+    case U_MAP: kind = C_MAP; break;
+    case U_FN: case U_BUILTIN: kind = C_FN; break;
+    case U_MOD: kind = C_MOD; break;
+    case U_RES: kind = C_RES; break;
+    case U_STRUCT: kind = C_STRUCT; break;
+    case U_BUF: kind = C_BUF; break;
+    default: return v; /* no pointer, or one the program looks after */
+    }
+    v.as.p = ui_copy_block(c, v.as.p, kind);
+    return v;
+}
+
+static void ui_copy_rest(UiCopy *c) {
+    while (c->nwork) {
+        void *p = c->work[--c->nwork].p;
+        UValue *values = NULL;
+        size_t n = 0;
+        switch (c->work[c->nwork].kind) {
+        case C_VALUES: values = p; n = U_GC_HEADER(p)->size / sizeof(UValue); break;
+        case C_ARR: ((UArr *)p)->items = ui_copy_block(c, ((UArr *)p)->items, C_VALUES); break;
+        case C_MAP:
+            ((UMap *)p)->entries = ui_copy_block(c, ((UMap *)p)->entries, C_VALUES);
+            ((UMap *)p)->index = ui_copy_block(c, ((UMap *)p)->index, C_BYTES);
+            break;
+        case C_FN:
+            ((UFn *)p)->env = ui_copy_block(c, ((UFn *)p)->env, C_FRAME);
+            for (const UiFnGlobals *f = c->globals ? ui_globals : NULL; f && f->code; f++) {
+                if (f->code != ((UFn *)p)->code) continue;
+                for (int i = 0; i < f->n; i++) {
+                    UiGlobal g = f->globals[i];
+                    ((UValue *)u_gc_roots[g.root].start)[g.slot] = ui_copy_value(c, ((UValue *)c->globals[g.root].start)[g.slot]);
+                }
+                break;
+            }
+            break;
+        case C_FRAME:
+            ((UFrame *)p)->parent = ui_copy_block(c, ((UFrame *)p)->parent, C_FRAME);
+            ((UFrame *)p)->slots = ui_copy_block(c, ((UFrame *)p)->slots, C_VALUES);
+            break;
+        case C_MOD:
+            ((UMod *)p)->names = ui_copy_block(c, ((UMod *)p)->names, C_BYTES);
+            ((UMod *)p)->values = ui_copy_block(c, ((UMod *)p)->values, C_VALUES);
+            break;
+        case C_RES: values = &((URes *)p)->v; n = 1; break;
+        case C_STRUCT: values = ((UStruct *)p)->fields; n = (size_t)((UStruct *)p)->def->n; break;
+        case C_BUF: case C_BYTES: break;
+        }
+        for (size_t i = 0; i < n; i++) values[i] = ui_copy_value(c, values[i]);
+    }
+}
+
+/* starts a copy from the thread with these roots. module frames are static,
+ * each thread has its own already */
+static void ui_copy_begin(UiCopy *c, const UGcRoot *roots) {
+    u_gc_enabled = false; /* half a copy isn't reachable from anywhere */
+    for (size_t i = 0; i < ui_roots; i++) if (roots[i].frame) ui_copy_note(c, roots[i].frame, u_gc_roots[i].frame, false);
+}
+
+static void ui_copy_end(UiCopy *c) {
+    ui_copy_rest(c);
+    free(c->work);
+    u_gc_enabled = true;
+}
+
+typedef struct UiJob {
+    struct UiJob *next;
+    const UGcRoot *roots; /* of the thread value belongs to */
+    UValue fn, value; /* value: the argument, then the result */
+    sem_t started, taken; /* the thread has copied the argument, the window the result */
+    char *handler;
+    const char *file; /* where unui.start was called */
+    int line, col;
+} UiJob;
+
+static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
+static UiJob *ui_done = NULL, **ui_done_tail = &ui_done; /* finished, oldest first */
+static bool ui_closed = false;
+
+static void ui_wait(sem_t *s) { while (sem_wait(s) != 0 && errno == EINTR) {} }
+
+/* not inlined for the same reason as u_program_main */
+__attribute__((noinline)) static void ui_job_run(UiJob *job) {
+    UiCopy c = {.globals = job->roots};
+    ui_copy_begin(&c, job->roots);
+    u_gc_add_root(&job->fn, sizeof job->fn);
+    u_gc_add_root(&job->value, sizeof job->value);
+    job->fn = ui_copy_value(&c, job->fn);
+    job->value = ui_copy_value(&c, job->value);
+    ui_copy_end(&c);
+    job->roots = u_gc_roots;
+    U_LOC(job->file, job->line, job->col);
+    sem_post(&job->started);
+
+    jmp_buf jb;
+    u_panic_jmp = &jb;
+    if (setjmp(jb)) job->value = uv_result(false, uv_cstr(u_panic_text));
+    else {
+        UValue arg = job->value, got = u_call(job->fn, 1, &arg);
+        job->value = got.tag == U_RES ? got : uv_result(true, got);
+    }
+    u_panic_jmp = NULL;
+    u_escape(job->value.as.r->v);
+
+    pthread_mutex_lock(&ui_lock);
+    bool closed = ui_closed;
+    if (!closed) {
+        *ui_done_tail = job;
+        ui_done_tail = &job->next;
+        SDL_Event wake = {.type = SDL_EVENT_USER};
+        SDL_PushEvent(&wake);
+    }
+    pthread_mutex_unlock(&ui_lock);
+    if (!closed) ui_wait(&job->taken);
+
+    /* copies of the program's mem buffers die with the thread */
+    for (size_t i = 0; i < c.cap; i++)
+        if (c.seen[i].from && c.seen[i].buf && !((UBuf *)c.seen[i].to)->freed) free(((UBuf *)c.seen[i].to)->data);
+    free(c.seen);
+}
+
+static void *ui_job_thread(void *arg) {
+    UiJob *job = arg;
+    volatile char top = 0;
+    ui_background = true;
+    u_thread_init((char *)&top);
+    ui_job_run(job);
+    for (size_t i = 0; i < u_gc_count; i++) free(U_GC_HEADER(u_gc_blocks[i]));
+    free(u_gc_blocks);
+    free(u_gc_work);
+    free(u_gc_roots);
+    free(u_panic_text);
+    sem_destroy(&job->started);
+    sem_destroy(&job->taken);
+    free(job->handler);
+    free(job);
+    return NULL;
+}
+
+static UValue ui_handler(const char *name) {
+    int64_t at = u_map_find(ui->handlers.as.m, uv_cstr(name));
+    if (at < 0) u_panic("unui.start: no handler is called \"%s\"", name);
+    return ui->handlers.as.m->entries[at].value;
+}
+
+/* hands the results that came in to their handlers */
+static void ui_results(void) {
+    for (;;) {
+        pthread_mutex_lock(&ui_lock);
+        UiJob *job = ui_done;
+        if (job && !(ui_done = job->next)) ui_done_tail = &ui_done;
+        pthread_mutex_unlock(&ui_lock);
+        if (!job) return;
+        ui->running--;
+        UiCopy c = {.move = true};
+        ui_copy_begin(&c, job->roots);
+        UValue argv[2] = {ui_state, ui_copy_value(&c, job->value)};
+        ui_copy_end(&c);
+        free(c.seen);
+        const char *file = job->file;
+        int line = job->line, col = job->col;
+        U_LOC(file, line, col);
+        UValue fn = ui_handler(job->handler);
+        sem_post(&job->taken); /* the thread frees the job */
+        u_escape(ui_state);
+        UValue next = u_call(fn, 2, argv);
+        U_LOC(file, line, col);
+        ui_set_state(next, "a handler");
+    }
+}
+
 /* runs until the window closes, or for ms milliseconds */
 static void ui_loop(double ms) {
     double end = ui_now() + ms;
@@ -2534,6 +2786,7 @@ static void ui_loop(double ms) {
         if (!idle) {
             do ui_event(&ev); while (!ui->dirty && SDL_PollEvent(&ev));
         }
+        ui_results();
         ui_reload();
         if (ui->dirty) ui_frame();
         ui_gc(idle);
@@ -2543,8 +2796,8 @@ static void ui_loop(double ms) {
 /*
  * UNDA_UI_SCRIPT drives a window without a person, for tests and benchmarks.
  * commands are separated by ; and the window closes at the end:
- *   click SEL, type TEXT, key NAME, scroll SEL PX, wait MS, dump, shot FILE,
- *   bench N SEL
+ *   click SEL, type TEXT, key NAME, scroll SEL PX, wait MS, jobs (waits for
+ *   background work), dump, shot FILE, bench N SEL
  */
 static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
     if (ui_matches(e, sel)) return e;
@@ -2642,6 +2895,7 @@ static void ui_script(char *text) {
             UiEl *e = ui_select(arg);
             ui_keep(e->key, true)->scroll = fminf(px ? strtof(px, NULL) : 0, ui_max_scroll(e));
         } else if (!strcmp(cmd, "wait")) ui_loop(atof(arg));
+        else if (!strcmp(cmd, "jobs")) while (ui->running) ui_loop(1);
         else if (!strcmp(cmd, "dump")) ui_dump(ui->root, 0);
         else if (!strcmp(cmd, "shot")) {
             ui_draw();
@@ -2660,6 +2914,7 @@ static void ui_script(char *text) {
 /* the module */
 
 static void ui_want_window(UValue v, const char *fn) {
+    if (ui_background) u_panic("%s can't be used in background work", fn);
     if (v.tag != U_PTR || !ui || v.as.p != ui) u_panic("%s first argument must be a window from unui.window", fn);
 }
 
@@ -2725,6 +2980,27 @@ U_BUILTIN_FN(uui_load_style) {
     return uv_nil();
 }
 
+/* shortcut: one thread per call, each with its own copies. use a pool when apps start hundreds at once */
+U_BUILTIN_FN(uui_start) {
+    (void)env_;
+    U_ARGC("unui.start", 4);
+    ui_want_window(argv[0], "unui.start");
+    if (argv[1].tag != U_FN && argv[1].tag != U_BUILTIN) u_panic("unui.start argument 2 must be a function, got %s", u_type_name(argv[1]));
+    if (argv[1].tag == U_FN && argv[1].as.fn->arity != 1) u_panic("unui.start runs a function with 1 parameter, this one has %d", argv[1].as.fn->arity);
+    const char *handler = u_want_str(argv[3], "unui.start argument 4")->data;
+    if (ui->handlers.tag == U_MAP) ui_handler(handler);
+    UiJob *job = u_xalloc(sizeof *job);
+    *job = (UiJob){.roots = u_gc_roots, .fn = argv[1], .value = argv[2], .handler = strdup(handler), .file = u_file, .line = u_line, .col = u_col};
+    sem_init(&job->started, 0, 0);
+    sem_init(&job->taken, 0, 0);
+    pthread_t th;
+    if (!u_thread_start(&th, ui_job_thread, job)) u_panic("unui.start: cannot start a thread");
+    pthread_detach(th);
+    ui_wait(&job->started);
+    ui->running++;
+    return uv_nil();
+}
+
 U_BUILTIN_FN(uui_run) {
     (void)env_;
     U_ARGC("unui.run", 3);
@@ -2744,6 +3020,9 @@ U_BUILTIN_FN(uui_run) {
     }
     SDL_SetRenderVSync(ui->ren, 1);
     ui_loop(-1);
+    pthread_mutex_lock(&ui_lock);
+    ui_closed = true; /* from here on nobody wants a result */
+    pthread_mutex_unlock(&ui_lock);
     SDL_DestroyWindow(ui->win);
     SDL_Quit();
     return ui_state;
@@ -2751,4 +3030,4 @@ U_BUILTIN_FN(uui_run) {
 
 static const UBuiltinDef u_ui_defs[] = {
     {"window", uui_window, "unui.window"}, {"load_layout", uui_load_layout, "unui.load_layout"},
-    {"load_style", uui_load_style, "unui.load_style"}, {"run", uui_run, "unui.run"}, {NULL, NULL, NULL}};
+    {"load_style", uui_load_style, "unui.load_style"}, {"run", uui_run, "unui.run"}, {"start", uui_start, "unui.start"}, {NULL, NULL, NULL}};
