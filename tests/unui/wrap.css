@@ -1,0 +1,4 @@
+.wrap { display: flex; flex-wrap: wrap; gap: 4px 6px; width: 200px; margin-bottom: 5px }
+.nowrap { display: flex; width: 200px }
+.wrap div, .nowrap div { width: 90px; height: 10px } .wrap .big { height: 16px } .wrap .auto { height: auto }
+.tall { height: 90px } .over { height: 20px } .min { min-height: 60px } .start { align-items: flex-start } .one { align-items: center }

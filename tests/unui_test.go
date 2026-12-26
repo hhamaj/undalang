@@ -115,6 +115,8 @@ func TestUIErrors(t *testing.T) {
 		{`<p onclik="x">x</p>`, "", "", `a.html:1:4: attribute onclik is not supported, did you mean "onclick"?`},
 		{`<p onkeydown="bad">x</p>`, "", "", "a.html:1:4: onkeydown needs a key, like onkeydown.escape"},
 		{`<p onkeydown.ctrl.escpe="bad">x</p>`, "", "", `a.html:1:19: onkeydown doesn't know the key "escpe", did you mean "escape"?`},
+		{"<p u-virtual>x</p>", "", "", "a.html:1:1: u-virtual needs u-for"},
+		{`<p><span u-for="i in items" u-virtual>x</span></p>`, "", "", "a.html:1:4: u-virtual needs rows below each other: blocks, a flex column or a flex row that wraps"},
 		{"<img alt='x'>", "", "", "a.html:1:1: <img> needs src"},
 		{`<p src="a.png">x</p>`, "", "", "a.html:1:4: src only works on img"},
 		{"<img src=\"${''}\" width=\"10%\">", "", "", `a.html:1:25: width is a number of pixels, not "10%"`},
@@ -310,6 +312,69 @@ unui.run(win, S(args[2], args[3]), {"next": next})
 	}
 	if before, after := at("a.bmp", 70, 40), at("b.bmp", 70, 40); before != white || after[2] != 255 || after[0] < 120 || after[0] > 135 {
 		t.Errorf("late.png: %v, then %v", before, after)
+	}
+}
+
+// a u-virtual list builds only the rows in view, and those are exactly where
+// they'd be if all of them were built
+func TestUIVirtualLists(t *testing.T) {
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "process" as process
+let args = process.args()
+let win = unui.window("test", 500, 400)
+unui.load_layout(win, args[0])
+unui.load_style(win, args[1])
+unui.run(win, {"rows": arrays.range(0, 1000), "kind": args[2]}, {"fewer": fn(s) { {"rows": [1, 2, 3], "kind": s.kind} }})
+`)
+	dir := t.TempDir()
+	const layout = `<button id="fewer" onclick="fewer">x</button>
+<div class="box ${kind}"><h3 id="top">top</h3><div class="row" u-for="i, r in rows" u-virtual id="r${i}"></div><h3 id="end">end</h3></div>`
+	files := map[string]string{
+		"some.html": layout,
+		"all.html":  strings.Replace(layout, " u-virtual", "", 1),
+		"a.css": `.box { height: 250px; overflow: auto } .row { margin: 3px 5px 6px; height: 20px } .row:first-child { height: 40px }
+.column { display: flex; flex-direction: column; gap: 4px } .column .row { flex-shrink: 0 }
+.grid { display: flex; flex-wrap: wrap; gap: 4px } .grid .row { width: 60px } .grid h3 { width: 100% }`,
+	}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"block", "column", "grid"} {
+		for _, script := range []string{"dump", "scroll .box 1234; dump", "scroll .box 999999; dump", "scroll .box 999999; click #fewer; dump", "drag 485 60 485 180; dump"} {
+			some, errOut := runUI(exe, script, filepath.Join(dir, "some.html"), filepath.Join(dir, "a.css"), kind)
+			all, _ := runUI(exe, script, filepath.Join(dir, "all.html"), filepath.Join(dir, "a.css"), kind)
+			if errOut != "" || !strings.Contains(some, "h3#end") {
+				t.Fatalf("%s, %s: %s%s", kind, script, some, errOut)
+			}
+			boxes := map[string][4]float64{}
+			parse := func(line string) (name string, b [4]float64) {
+				fmt.Sscan(line, &name, &b[0], &b[1], &b[2], &b[3])
+				return
+			}
+			for _, line := range strings.Split(all, "\n") {
+				name, b := parse(line)
+				boxes[name] = b
+			}
+			rows := 0
+			for _, line := range strings.Split(strings.TrimSpace(some), "\n") {
+				if strings.Contains(line, "#r") {
+					rows++
+				}
+				name, b := parse(line)
+				for k := range b {
+					if math.Abs(b[k]-boxes[name][k]) > 0.05 {
+						t.Errorf("%s, %s: %s, with all rows built %v", kind, script, line, boxes[name])
+						break
+					}
+				}
+			}
+			if rows == 0 || rows > 80 {
+				t.Errorf("%s, %s: %d rows built", kind, script, rows)
+			}
+		}
 	}
 }
 

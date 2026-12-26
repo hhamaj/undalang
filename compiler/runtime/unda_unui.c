@@ -264,14 +264,14 @@ typedef struct UiTpl {
     UiExpr *list, *key, *cond, *click, *submit, *model;
     UiShortcut *keys;
     int branch; /* 1 u-if, 2 u-else-if, 3 u-else */
-    bool disabled;
+    bool disabled, virtual;
 } UiTpl;
 
 static const char *const ui_tags[] = {"html", "body", "div", "section", "header", "footer", "main", "nav", "p", "h1", "h2", "h3",
     "ul", "li", "form", "span", "strong", "label", "button", "input", "br", "img", NULL};
 static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "onclick", "onsubmit", "onkeydown",
     "src", "alt", "width", "height",
-    "u-for", "u-key", "u-if", "u-else-if", "u-else", "u-model", NULL};
+    "u-for", "u-key", "u-virtual", "u-if", "u-else-if", "u-else", "u-model", NULL};
 
 static const char *ui_tag(const char *name) {
     for (int i = 0; ui_tags[i]; i++) if (!strcmp(ui_tags[i], name)) return ui_tags[i];
@@ -358,12 +358,13 @@ static UiShortcut *ui_shortcut(UiParse *p, const char *name, const char *at) {
 static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, const char *v, const char *end) {
     UiSrc *src = p->src;
 #define UI_IS(s) (!strcmp(name, s))
-    if (!v && !UI_IS("disabled") && !UI_IS("u-else")) ui_fail(src, at, "%s needs a value", name);
+    if (!v && !UI_IS("disabled") && !UI_IS("u-else") && !UI_IS("u-virtual")) ui_fail(src, at, "%s needs a value", name);
     if (UI_IS("id")) t->id = ui_parts(src, p->a, v, end);
     else if (UI_IS("class")) t->cls = ui_parts(src, p->a, v, end);
     else if (UI_IS("style")) t->style = ui_parts(src, p->a, v, end);
     else if (UI_IS("placeholder")) t->placeholder = ui_parts(src, p->a, v, end);
     else if (UI_IS("disabled")) t->disabled = true;
+    else if (UI_IS("u-virtual")) t->virtual = true;
     else if (UI_IS("src") || UI_IS("alt") || UI_IS("width") || UI_IS("height")) {
         if (strcmp(t->tag, "img")) ui_fail(src, at, "%s only works on img", name);
         UiPart *part = ui_parts(src, p->a, v, end);
@@ -477,6 +478,7 @@ static UiTpl *ui_nodes(UiParse *p, const UiTpl *parent, int *order) {
             }
             if (t->list && t->branch) ui_fail(p->src, at, "u-for and u-if can't share an element, put u-if on one inside or around it");
             if (t->key && !t->list) ui_fail(p->src, at, "u-key needs u-for");
+            if (t->virtual && !t->list) ui_fail(p->src, at, "u-virtual needs u-for");
             if (t->branch >= 2 && chain != 1 && chain != 2) ui_fail(p->src, at, "u-else needs a u-if element right before it");
             chain = t->branch;
             if (!strcmp(name, "img") && !t->source) ui_fail(p->src, at, "<img> needs src");
@@ -499,7 +501,7 @@ typedef enum {
     P_WIDTH, P_HEIGHT, P_MINW, P_MINH, P_MAXW, P_MAXH, P_MARGIN, P_MARGIN_END = P_MARGIN + 3, P_PADDING, P_PADDING_END = P_PADDING + 3,
     P_BWIDTH, P_BWIDTH_END = P_BWIDTH + 3, P_BSTYLE, P_BSTYLE_END = P_BSTYLE + 3, P_BCOLOR, P_BCOLOR_END = P_BCOLOR + 3,
     P_RADIUS, P_BG, P_COLOR, P_SIZE, P_WEIGHT, P_FAMILY, P_LINE, P_TALIGN, P_DECOR, P_OX, P_OY, P_SIZING, P_CURSOR, P_LIST,
-    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX, P_FIT
+    P_POSITION, P_INSET, P_INSET_END = P_INSET + 3, P_ZINDEX, P_FIT, P_CONTENT
 } UiProp;
 
 typedef enum { K_BLOCK, K_FLEX, K_INLINE, K_INLINE_BLOCK, K_LIST_ITEM, K_NONE, K_ROW, K_COLUMN, K_NOWRAP, K_WRAP, K_START, K_END,
@@ -546,6 +548,7 @@ static const UiPropDef ui_props[] = {
     {"top", P_INSET, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"right", P_INSET + 1, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
     {"bottom", P_INSET + 2, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)}, {"left", P_INSET + 3, UI_LEN | UI_PCT | UI_NEG, KW(K_AUTO)},
     {"z-index", P_ZINDEX, UI_NUM | UI_NEG, KW(K_AUTO)},
+    {"align-content", P_CONTENT, 0, KW(K_START) | KW(K_END) | KW(K_CENTER) | KW(K_BETWEEN) | KW(K_AROUND) | KW(K_EVENLY) | KW(K_STRETCH)},
     {"object-fit", P_FIT, 0, KW(K_FILL) | KW(K_CONTAIN) | KW(K_COVER) | KW(K_NONE) | KW(K_SCALE_DOWN)},
     /* shorthands, see ui_declare */
     {"margin", P_RAW, 0, 0}, {"padding", P_RAW, 0, 0}, {"border", P_RAW, 0, 0}, {"border-width", P_RAW, 0, 0}, {"border-style", P_RAW, 0, 0},
@@ -902,7 +905,7 @@ typedef struct {
     const char *family;
     UiLen line; /* L_AUTO normal, L_NUM times the font size, L_PX */
     /* not inherited */
-    int display, dir, wrap, justify, align, self, ox, oy, sizing, pos, z, fit;
+    int display, dir, wrap, justify, align, self, ox, oy, sizing, pos, z, fit, content;
     bool z_set;
     UiLen inset[4];
     float rowgap, colgap, grow, shrink;
@@ -926,6 +929,8 @@ struct UiEl {
     const char *tag, *text, *id, *cls; /* tag is NULL for text and anonymous boxes */
     const char *inl, *value;
     struct UiImage *img; /* NULL when it cannot be shown, then its alt text is a child */
+    const struct UiKeep *rows; /* stands in for the rows of this list that weren't built, room high */
+    float room;
     UiLen size[2]; /* the width and height attributes, which any style overrides */
     UiEnv *env;
     uint64_t key;
@@ -955,7 +960,26 @@ typedef struct { uint64_t key; int x, y, w, h, left, top; float adv; } UiSprite;
 #define UI_ATLAS 1024
 #define UI_SPRITES 16384
 
-typedef struct UiKeep { struct UiKeep *next; uint64_t key; float scroll; int caret; } UiKeep;
+typedef struct UiKeep {
+    struct UiKeep *next;
+    uint64_t key;
+    float scroll;
+    int caret;
+    /* a u-virtual list as the last layout measured it: lines of cols rows, pitch
+     * apart. top is where the first one starts in the box that scrolls */
+    uint64_t scroller;
+    float top, view, pitch, rowh, mt, mb;
+    int cols, probe;
+    bool warned;
+} UiKeep;
+
+typedef struct UiList {
+    struct UiList *next;
+    const UiTpl *tpl;
+    UiEl *parent, *first;
+    UiKeep *keep;
+    int from, to, n; /* the rows that were built, out of n */
+} UiList;
 
 typedef struct {
     SDL_Window *win;
@@ -974,6 +998,10 @@ typedef struct {
     float mx, my;
     UiKeep *keep;
     char *error;
+    UiList *lists; /* this frame's u-virtual lists */
+    bool again; /* one of them needs other rows than it has */
+    uint64_t dragged; /* the element whose scroll bar the mouse holds, drag_at from the top of its thumb */
+    float drag_at;
     bool no_text; /* a .prevent handler took the key, so what it types is dropped */
     bool edited; /* the text in the focused input was typed, so the caret is right */
     bool lifted; /* some element is painted out of order, see ui_lift */
@@ -1035,6 +1063,12 @@ static UiFace *ui_face(const char *family, bool bold) {
 }
 
 static UiFace *ui_font(const UiStyle *st) { return ui_face(st->family, st->weight >= 600); }
+
+/* streaming, because SDL's software renderer compresses a static texture again
+ * and again: 2 ms a frame for the atlas, and twice the memory */
+static SDL_Texture *ui_texture(int w, int h) {
+    return SDL_CreateTexture(ui->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+}
 
 /* room for a w*h sprite in the atlas */
 static UiSprite *ui_sprite(uint64_t key, int w, int h, bool *fresh) {
@@ -1505,7 +1539,7 @@ static bool ui_pics_take(void) {
     pthread_mutex_lock(&ui_pic_lock);
     for (UiPic *p = ui_pics; p; p = p->next) {
         if (p->state != PIC_DONE) continue;
-        p->tex = SDL_CreateTexture(ui->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, p->w, p->h);
+        p->tex = ui_texture(p->w, p->h);
         if (p->tex) {
             SDL_UpdateTexture(p->tex, NULL, p->pixels, p->w * 4);
             SDL_SetTextureBlendMode(p->tex, SDL_BLENDMODE_BLEND);
@@ -1584,6 +1618,31 @@ static UiEl *ui_append(UiEl *parent, const char *tag) {
 }
 
 static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env);
+static UiKeep *ui_keep(uint64_t key, bool make);
+
+/* the rows of a u-virtual list that are in view at a scroll position, plus extra
+ * lines on both sides. at least one line, there has to be something to measure */
+static void ui_rows(const UiKeep *k, int n, float scroll, int extra, int *from, int *to) {
+    *from = 0;
+    *to = k->probe > 64 ? k->probe : 64;
+    if (k->pitch > 0) {
+        float lines = (float)((n + k->cols - 1) / k->cols);
+        float first = fminf(fmaxf(0, floorf((scroll - k->top) / k->pitch)), lines - 1);
+        float last = fminf(fmaxf(first + 1, ceilf((scroll + k->view - k->top) / k->pitch)), lines);
+        *from = (int)fmaxf(0, first - (float)extra) * k->cols;
+        *to = (int)fminf(lines, last + (float)extra) * k->cols;
+    }
+    if (*to > n) *to = n;
+}
+
+/* an empty box as high as rows that weren't built, with their margins.
+ * shortcut: positions are floats, so rows get shaky past some 10 million pixels */
+static void ui_room(UiEl *parent, const UiKeep *k, int rows) {
+    if (!rows || k->pitch <= 0) return;
+    UiEl *e = ui_append(parent, NULL);
+    e->rows = k;
+    e->room = fmaxf(0, (float)((rows + k->cols - 1) / k->cols - 1) * k->pitch + k->rowh);
+}
 
 static void ui_build_one(UiEl *parent, const UiTpl *t, UiEnv *env, uint64_t key) {
     UiEl *e = ui_append(parent, t->tag);
@@ -1628,17 +1687,30 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
         uint64_t key = ui_hash(parent->key, &t->order, sizeof t->order);
         if (!t->list) { ui_build_one(parent, t, env, key); continue; }
         UValue v = ui_eval(src, t->list, env);
-        UArr *a, *b;
+        UArr *a, *b = NULL;
         ui_loc(src, t->list->at);
-        u_iter(v, t->var2 ? 2 : 1, &a, &b);
+        if (v.tag == U_ARR) a = v.as.a; /* no copy, it may be long */
+        else u_iter(v, t->var2 ? 2 : 1, &a, &b);
         u_arr_push(ui_held.as.a, uv_arrv(a));
         if (b) u_arr_push(ui_held.as.a, uv_arrv(b));
-        for (size_t i = 0; i < a->len; i++) {
+        size_t from = 0, to = a->len;
+        UiList *list = NULL;
+        if (t->virtual && a->len) {
+            list = ui_new(&ui->frame_mem, sizeof *list);
+            *list = (UiList){ui->lists, t, parent, NULL, ui_keep(key, true), 0, 0, (int)a->len};
+            ui->lists = list;
+            const UiKeep *s = ui_keep(list->keep->scroller, false);
+            ui_rows(list->keep, list->n, s ? s->scroll : 0, 1, &list->from, &list->to);
+            from = (size_t)list->from;
+            to = (size_t)list->to;
+            ui_room(parent, list->keep, list->from);
+        }
+        for (size_t i = from; i < to; i++) {
             UiEnv *inner = ui_new(&ui->frame_mem, sizeof *inner);
-            *inner = (UiEnv){env, t->var1, a->items[i]};
-            if (b) {
+            *inner = (UiEnv){env, t->var1, t->var2 && !b ? uv_int((int64_t)i) : a->items[i]};
+            if (t->var2) {
                 UiEnv *second = ui_new(&ui->frame_mem, sizeof *second);
-                *second = (UiEnv){inner, t->var2, b->items[i]};
+                *second = (UiEnv){inner, t->var2, b ? b->items[i] : a->items[i]};
                 inner = second;
             }
             uint64_t k = ui_hash(key, &i, sizeof i);
@@ -1649,7 +1721,9 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
                 free(sb.buf);
             }
             ui_build_one(parent, t, inner, k);
+            if (list && i == from) list->first = parent->last;
         }
+        if (list) ui_room(parent, list->keep, list->n - list->to);
     }
 }
 
@@ -1672,9 +1746,9 @@ static bool ui_matches(const UiEl *e, const UiCompound *c) {
     if ((c->pseudo & (UI_HOVER | UI_FOCUS | UI_ACTIVE | UI_DISABLED)) & ~e->state) return false;
     if ((c->pseudo & UI_ROOT) && e->parent) return false;
     const UiEl *s = e->prev;
-    if (c->pseudo & UI_FIRST) { while (s && !s->tag) s = s->prev; if (s) return false; }
+    if (c->pseudo & UI_FIRST) { while (s && !s->tag && !s->rows) s = s->prev; if (s) return false; }
     s = e->next;
-    if (c->pseudo & UI_LAST) { while (s && !s->tag) s = s->next; if (s) return false; }
+    if (c->pseudo & UI_LAST) { while (s && !s->tag && !s->rows) s = s->next; if (s) return false; }
     if (!c->left) return true;
     if (c->child) return ui_matches(e->parent, c->left);
     for (const UiEl *p = e->parent; p; p = p->parent) if (ui_matches(p, c->left)) return true;
@@ -1698,6 +1772,7 @@ static void ui_inherit(UiStyle *st, const UiStyle *parent) {
     st->radius.unit = L_PX;
     st->pos = K_STATIC;
     st->fit = K_FILL;
+    st->content = K_STRETCH;
     for (int i = 0; i < 4; i++) st->inset[i].unit = L_AUTO;
 }
 
@@ -1724,6 +1799,7 @@ static void ui_apply(UiStyle *st, const UiStyle *parent, const UiDecl *d) {
     switch (d->prop) {
     case P_POSITION: st->pos = d->kw; break;
     case P_FIT: st->fit = d->kw; break;
+    case P_CONTENT: st->content = d->kw; break;
     case P_ZINDEX: st->z = (int)l.v; st->z_set = d->kw != K_AUTO; break;
     case P_DISPLAY: st->display = d->kw; break;
     case P_DIRECTION: st->dir = d->kw; break;
@@ -1849,6 +1925,14 @@ static void ui_style(UiEl *e) {
         }
     }
     UiStyle *st = &e->st;
+    if (e->rows) {
+        st->display = K_BLOCK;
+        st->shrink = 0;
+        st->h = (UiLen){L_PX, e->room};
+        st->margin[0].v = e->rows->mt;
+        st->margin[2].v = e->rows->mb;
+        if (parent->display == K_FLEX && parent->dir == K_ROW) st->w = (UiLen){L_PCT, 100};
+    }
     for (int i = 0; i < 4; i++) {
         if (st->bstyle[i] == K_NONE) st->bw[i] = 0;
         if (!st->bcolor_set[i]) st->bcolor[i] = st->color;
@@ -2219,6 +2303,7 @@ static float ui_blocks(UiEl *e, float cw, float ch, bool inside, bool fixed) {
 }
 
 typedef struct { UiEl *el; float base, main, lo, hi, mar; bool frozen; } UiFlexItem;
+typedef struct { int start, n, autos; float size, base, used; } UiFlexLine;
 
 /* CSS flexbox 9.7: shares free space out by grow or shrink factors */
 static void ui_flex_resolve(UiFlexItem *it, int n, float space) {
@@ -2314,15 +2399,17 @@ static float ui_flex(UiEl *e, float cw, float ch) {
         if (it->hi < it->lo) it->hi = it->lo;
     }
 
-    float cross = 0, longest = 0;
+    float total = 0;
     int lines = 0;
     float definite = row ? ch : cw;
+    bool multi = row && e->st.wrap == K_WRAP;
+    UiFlexLine *line = ui_new(&ui->frame_mem, (size_t)(n + 1) * sizeof *line);
     for (int i = 0; i < n || lines == 0; lines++) {
         int start = i;
         float used = 0;
         for (; i < n; i++) {
             float outer = fmaxf(items[i].lo, fminf(items[i].base, items[i].hi)) + items[i].mar;
-            if (i > start && row && e->st.wrap == K_WRAP && used + gap + outer > space + 0.01f) break;
+            if (i > start && multi && used + gap + outer > space + 0.01f) break;
             used += (i > start ? gap : 0) + outer;
         }
         UiFlexItem *it = items + start;
@@ -2350,8 +2437,26 @@ static float ui_flex(UiEl *e, float cw, float ch) {
             }
         }
         size = fmaxf(size, line_base + line_below);
-        if (definite >= 0 && (!row || e->st.wrap == K_NOWRAP)) size = definite;
+        if (definite >= 0 && !multi) size = definite;
+        total += size + (lines ? crossgap : 0);
+        line[lines] = (UiFlexLine){start, m, autos, size, line_base, used};
+    }
 
+    /* align-content: what a container with flex-wrap does with room left over */
+    float cross = 0, longest = 0, left = multi && definite >= 0 ? definite - total : 0, more = 0, spread = 0;
+    switch (e->st.content) {
+    case K_STRETCH: more = fmaxf(0, left) / (float)lines; break;
+    case K_CENTER: cross = left / 2; break;
+    case K_END: cross = left; break;
+    case K_BETWEEN: if (lines > 1 && left > 0) spread = left / (float)(lines - 1); break;
+    case K_AROUND: if (left > 0) { spread = left / (float)lines; cross = spread / 2; } break;
+    case K_EVENLY: if (left > 0) cross = spread = left / (float)(lines + 1); break;
+    default: break;
+    }
+    for (int l = 0; l < lines; l++) {
+        UiFlexItem *it = items + line[l].start;
+        int m = line[l].n, autos = line[l].autos;
+        float size = line[l].size + more, line_base = line[l].base, used = line[l].used;
         float extra = space >= 0 ? space - used : 0, pos = 0, between = 0;
         float share = autos && extra > 0 ? extra / (float)autos : 0;
         if (!autos) switch (e->st.justify) {
@@ -2362,7 +2467,7 @@ static float ui_flex(UiEl *e, float cw, float ch) {
             case K_EVENLY: if (extra > 0) pos = between = extra / (float)(m + 1); break;
             default: break;
         }
-        if (lines) cross += crossgap;
+        if (l) cross += crossgap + spread;
         for (int k = 0; k < m; k++) {
             UiEl *c = it[k].el;
             int align = ui_align_of(e, c), a = row ? 0 : 3, b = row ? 2 : 1;
@@ -2628,6 +2733,20 @@ static void ui_place_child(UiEl *c, float ox, float oy) {
         oy = cb ? cb->ay - ui_scroll(cb) : c->st.pos == K_FIXED ? 0 : -ui_scroll(ui->root);
     }
     ui_place(c, ox, oy);
+}
+
+typedef struct { float top, right, view, most, thumb, thumb_at; } UiBar;
+
+/* the scroll bar of e, false when there's nothing to scroll */
+static bool ui_bar(const UiEl *e, UiBar *b) {
+    b->most = ui_scrolls(e) ? ui_max_scroll(e) : 0;
+    if (b->most <= 0) return false;
+    b->view = e->parent ? e->h : ui->vh;
+    b->top = e->parent ? e->ay : 0;
+    b->right = e->parent ? e->ax + e->w : ui->vw;
+    b->thumb = fmaxf(24, b->view * b->view / (b->view + b->most));
+    b->thumb_at = (b->view - b->thumb) * ui_scroll(e) / b->most;
+    return true;
 }
 
 /* turns relative positions into window positions */
@@ -2916,12 +3035,8 @@ static void ui_paint_flow(UiEl *e, SDL_Rect clip, const UiLayers *layers) {
             }
         }
     } else for (UiEl *c = e->first; c; c = c->next) if (c->st.display != K_NONE && !ui_lifts(c)) ui_paint(c, clip);
-    float most = ui_scrolls(e) ? ui_max_scroll(e) : 0;
-    if (most > 0) {
-        float view = e->parent ? e->h : ui->vh, top = e->parent ? e->ay : 0, right = e->parent ? e->ax + e->w : ui->vw;
-        float thumb = fmaxf(24, view * view / (view + most));
-        ui_round(roundf((right - 9) * s), roundf((top + (view - thumb) * ui_scroll(e) / most) * s), 7 * s, thumb * s, (int)(3 * s), 0, 0x00000060);
-    }
+    UiBar bar;
+    if (ui_bar(e, &bar)) ui_round(roundf((bar.right - 9) * s), roundf((bar.top + bar.thumb_at) * s), 7 * s, bar.thumb * s, (int)(3 * s), 0, 0x00000060);
     if (clipped) ui_clip(outer.w ? &outer : NULL);
 }
 
@@ -2984,6 +3099,58 @@ static UiEl *ui_find(UiEl *e, uint64_t key) {
     return NULL;
 }
 
+/* measures the u-virtual lists after a layout, and finds out whether they have
+ * the rows that are in view. mostly they do, the last frame said what to build */
+static void ui_measure_lists(void) {
+    ui->again = false;
+    for (UiList *l = ui->lists; l; l = l->next) {
+        UiEl *f = l->first, *s = f->next;
+        const UiEl *p = l->parent;
+        UiKeep *k = l->keep;
+        if (p->st.display == K_NONE || f->st.display == K_NONE) continue;
+        bool flex = p->st.display == K_FLEX, wrap = flex && p->st.dir == K_ROW;
+        if (p->lines || f->parent != p || ui_out(f) || (wrap && p->st.wrap != K_WRAP))
+            ui_fail(l->tpl->src, l->tpl->at, "u-virtual needs rows below each other: blocks, a flex column or a flex row that wraps");
+        int built = l->to - l->from, cols = 1;
+        if (wrap) for (UiEl *c = s; cols < built && c && c->y == f->y; c = c->next) cols++;
+        if (wrap && cols == built && l->to < l->n) {
+            /* all of them fit on one line, so how many would? */
+            k->pitch = 0;
+            k->probe = built * 2;
+            ui->again = true;
+            continue;
+        }
+        bool odd = false;
+        for (UiEl *c = f; c && !c->rows && c->tpl == l->tpl; c = c->next) odd |= fabsf(c->h - f->h) > 0.5f;
+        if (odd && !k->warned) {
+            int line = 1;
+            for (const char *c = l->tpl->src->buf; c < l->tpl->at; c++) line += *c == '\n';
+            fprintf(stderr, "unui: %s:%d: the rows of a u-virtual list differ in height, they'll jump while scrolling\n", l->tpl->src->file, line);
+            k->warned = true;
+        }
+        UiKeep was = *k;
+        k->cols = cols;
+        k->rowh = f->h;
+        k->mt = flex ? f->mar[0] : f->mt.pos + f->mt.neg;
+        k->mb = flex ? f->mar[2] : f->mb.pos + f->mb.neg;
+        k->pitch = flex ? f->h + k->mt + k->mb + p->st.rowgap : built > 1 ? s->y - f->y : f->h;
+        if (k->pitch < 1) k->pitch = 1;
+        const UiEl *box = ui_box(f);
+        while (box && !ui_scrolls(box)) box = ui_box(box);
+        float x, y, bx, by;
+        ui_origin(f, &x, &y);
+        ui_origin(box, &bx, &by);
+        k->top = y - by - (float)(l->from / cols) * k->pitch;
+        k->scroller = box ? box->key : 0;
+        k->view = box && box->parent ? box->h : ui->vh;
+        int from, to;
+        ui_rows(k, l->n, box ? ui_scroll(box) : 0, 0, &from, &to);
+        if (from < l->from || to > l->to || l->from % cols) ui->again = true;
+        /* the room for the others was made with the old measures */
+        if (built < l->n && (cols != was.cols || fabsf(k->pitch - was.pitch) + fabsf(k->rowh - was.rowh) + fabsf(k->mt - was.mt) + fabsf(k->mb - was.mb) > 0.01f)) ui->again = true;
+    }
+}
+
 /* frames */
 
 static double ui_now(void) { return (double)SDL_GetTicksNS() / 1e6; }
@@ -3018,6 +3185,7 @@ static void ui_rebuild(void) {
             ui->frame_mem = old;
             ui->root = old_root;
             ui_held = old_held;
+            ui->again = false;
             ui->error = u_panic_text;
             fprintf(stderr, "%s\n", ui->error);
             return;
@@ -3025,6 +3193,7 @@ static void ui_rebuild(void) {
     }
     double t0 = ui_now();
     ui_held = uv_arrv(u_arr_new(16));
+    ui->lists = NULL;
     UiEl *root = ui_append(NULL, ui_tags[0]), *body = ui_append(root, ui_tags[1]);
     root->key = 1;
     body->key = 2;
@@ -3046,6 +3215,7 @@ static void ui_rebuild(void) {
     root->laid = false;
     ui_layout(root, ui->vw, ui->vh, ui->vw, -1);
     if (ui->lifted) ui_position(root);
+    ui_measure_lists();
     ui->build_ms = t1 - t0;
     ui->style_ms = t2 - t1;
     ui->layout_ms = ui_now() - t2;
@@ -3098,6 +3268,7 @@ static bool ui_hover(void) {
 static void ui_frame(void) {
     ui_measure();
     ui_rebuild();
+    for (int i = 0; i < 4 && ui->again; i++) ui_rebuild();
     ui_place(ui->root, 0, 0);
     if (ui->moved) {
         /* what's under the mouse can only be known after layout */
@@ -3350,6 +3521,29 @@ static void ui_key(SDL_Keycode key, SDL_Keycode typed, SDL_Keymod mod) {
     ui->dirty = true;
 }
 
+/* moves the held scroll bar to the mouse */
+static void ui_drag(void) {
+    UiEl *e = ui_find(ui->root, ui->dragged);
+    UiBar b;
+    if (!e || !ui_bar(e, &b) || b.view <= b.thumb) return;
+    ui_keep(e->key, true)->scroll = fmaxf(0, fminf(b.most, (ui->my - ui->drag_at - b.top) / (b.view - b.thumb) * b.most));
+    ui->dirty = true;
+}
+
+/* takes hold of a scroll bar under the mouse. next to the thumb it jumps there */
+static bool ui_grab(void) {
+    for (UiEl *e = ui_hit(ui->root, ui->mx, ui->my); e; e = e->parent) {
+        UiBar b;
+        if (!ui_bar(e, &b) || ui->mx < b.right - 11 || ui->mx >= b.right) continue;
+        float at = ui->my - b.top - b.thumb_at;
+        ui->dragged = e->key;
+        ui->drag_at = at >= 0 && at < b.thumb ? at : b.thumb / 2;
+        ui_drag();
+        return true;
+    }
+    return false;
+}
+
 static void ui_event(const SDL_Event *ev) {
     switch (ev->type) {
     case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: ui->quit = true; break;
@@ -3357,7 +3551,8 @@ static void ui_event(const SDL_Event *ev) {
     case SDL_EVENT_MOUSE_MOTION:
         ui->mx = ev->motion.x;
         ui->my = ev->motion.y;
-        if (ui_hover()) ui->dirty = true;
+        if (ui->dragged) ui_drag();
+        else if (ui_hover()) ui->dirty = true;
         break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
         ui->mx = ui->my = -1;
@@ -3367,6 +3562,8 @@ static void ui_event(const SDL_Event *ev) {
         if (ev->button.button != SDL_BUTTON_LEFT) break;
         ui->mx = ev->button.x;
         ui->my = ev->button.y;
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP && ui->dragged) { ui->dragged = 0; ui->moved = ui->dirty = true; break; }
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ui_grab()) break;
         ui_hover();
         ui->dirty = true;
         UiEl *e = ui_find(ui->root, ui->hot);
@@ -3686,7 +3883,7 @@ static void ui_loop(double ms) {
 /*
  * UNDA_UI_SCRIPT drives a window without a person, for tests and benchmarks.
  * commands are separated by ; and the window closes at the end:
- *   click SEL, type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
+ *   click SEL, drag X1 Y1 X2 Y2, type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
  *   background work), dump, shot FILE, bench N SEL
  */
 static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
@@ -3773,6 +3970,17 @@ static void ui_script(char *text) {
                 ui_event(&ev);
                 ui_frame();
             }
+        } else if (!strcmp(cmd, "drag")) {
+            float p[4] = {0};
+            sscanf(arg, "%f %f %f %f", p, p + 1, p + 2, p + 3);
+            for (int i = 0; i < 3; i++) {
+                memset(&ev, 0, sizeof ev);
+                ev.type = i == 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : i == 1 ? SDL_EVENT_MOUSE_MOTION : SDL_EVENT_MOUSE_BUTTON_UP;
+                if (i == 1) { ev.motion.x = p[2]; ev.motion.y = p[3]; }
+                else { ev.button.button = SDL_BUTTON_LEFT; ev.button.x = p[i]; ev.button.y = p[i + 1]; }
+                ui_event(&ev);
+                ui_frame();
+            }
         } else if (!strcmp(cmd, "type")) {
             memset(&ev, 0, sizeof ev);
             ev.type = SDL_EVENT_TEXT_INPUT;
@@ -3841,7 +4049,7 @@ U_BUILTIN_FN(uui_window) {
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (!SDL_CreateWindowAndRenderer(title->data, (int)argv[1].as.i, (int)argv[2].as.i, flags, &ui->win, &ui->ren))
         u_panic("cannot open a window: %s%s", SDL_GetError(), !strcmp(SDL_GetCurrentVideoDriver(), "wayland") ? ", on Wayland unui needs Xwayland" : "");
-    ui->atlas = SDL_CreateTexture(ui->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, UI_ATLAS, UI_ATLAS);
+    ui->atlas = ui_texture(UI_ATLAS, UI_ATLAS);
     if (!ui->atlas) u_panic("cannot create a texture: %s", SDL_GetError());
     SDL_SetTextureBlendMode(ui->atlas, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(ui->atlas, SDL_SCALEMODE_NEAREST);
