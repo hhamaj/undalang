@@ -108,6 +108,10 @@ func TestUIErrors(t *testing.T) {
 		{"<p>x", "", "", "a.html:1:1: <p> is never closed"},
 		{"<dvi>x</dvi>", "", "", "a.html:1:1: <dvi> is not supported, did you mean <div>?"},
 		{`<p onclik="x">x</p>`, "", "", `a.html:1:4: attribute onclik is not supported, did you mean "onclick"?`},
+		{`<p onkeydown="bad">x</p>`, "", "", "a.html:1:4: onkeydown needs a key, like onkeydown.escape"},
+		{`<p onkeydown.ctrl.escpe="bad">x</p>`, "", "", `a.html:1:19: onkeydown doesn't know the key "escpe", did you mean "escape"?`},
+		{`<p onkeydown.S="bad">x</p>`, "", "", `a.html:1:14: onkeydown doesn't know the key "S"`},
+		{`<p onkeydown.a.b="bad">x</p>`, "", "", `a.html:1:16: onkeydown takes one key, write a second attribute for "b"`},
 		{"<p>${m}</p>", "", "", "a.html:1:6: identifier not found: m"},
 		{"<p>${n + 'x'}</p>", "", "", "a.html:1:8: type mismatch: INTEGER + STRING"},
 		{"<p>${items[5]}</p>", "", "", "a.html:1:11: index 5 out of range for an array of length 2"},
@@ -186,6 +190,54 @@ println(unui.run(win, S([0, 1, 2], false, []), {"hit": log, "show": show, "close
 	out, errOut := runUI(exe, "click #row0; click #row1; click #item; click #cut; click #open; click #row0; click #open; click #ok", html, css)
 	if want := "[row, menu, menu, behind, close, ok]\n"; out != want || errOut != "" {
 		t.Errorf("got %s%swant %s", out, errOut, want)
+	}
+}
+
+// a key press runs one handler: the closest around the focus, or else the last
+// one for the window. what the key does in an input still happens
+func TestUIKeys(t *testing.T) {
+	dir := t.TempDir()
+	html := filepath.Join(dir, "a.html")
+	if err := os.WriteFile(html, []byte(`<div onkeydown.escape.window="hit('page')" onkeydown.ctrl.s.window="hit('save')" onkeydown.ctrl.shift.s.window="hit('save as')" onkeydown.?.window="hit('help')" onkeydown.ctrl.ş.window="hit('ş')">
+  <form onsubmit="hit('submit')" onkeydown.escape="hit('form')" onkeydown.enter="hit('enter')">
+    <input id="a" u-model="text" onkeydown.up="fill('abc')" onkeydown.backspace="fill('xyz')" onkeydown.down.prevent="fill('abc')" onkeydown.ctrl.enter.prevent="hit('send')" onkeydown.a.prevent="fill('A')">
+  </form>
+  <button id="b" onclick="hit('click')" onkeydown.delete="hit('delete')">b</button>
+  <button disabled onkeydown.f5.window="hit('disabled')">c</button>
+</div>
+<div u-if="open"><p onkeydown.escape.window="close">dialog</p></div>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	css := filepath.Join(dir, "a.css")
+	if err := os.WriteFile(css, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "process" as process
+struct S { text: string, open: bool, log: array[string] }
+fn hit(s: S, line: string) -> S { let mut t = s; t.log = arrays.append(t.log, line); t }
+fn fill(s: S, text: string) -> S { let mut t = s; t.text = text; t }
+fn close(s: S) -> S { let mut t = hit(s, "close"); t.open = false; t }
+let win = unui.window("test", 400, 300)
+unui.load_layout(win, process.args()[0])
+unui.load_style(win, process.args()[1])
+println(unui.run(win, S("", true, []), {"hit": hit, "fill": fill, "close": close}))
+`)
+	for _, c := range []struct{ script, text, log string }{
+		{"key Escape; key Escape", "", "close, page"},
+		{"key ctrl+S; key ctrl+shift+S; key S; key alt+S; key F5", "", "save, save as"},
+		{"click #a; key Escape; key ctrl+S; key Return", "", "form, save, enter, submit"},
+		{"key shift+?; key ctrl+?; key ctrl+ş; key ş", "", "help, ş"},
+		{"click #a; key ctrl+Return; key a; type a; key b; type b; key Tab; key Return", "Ab", "send, click"},
+		{"click #a; key Up; type d; key Backspace", "xy", ""},
+		{"click #b; key Return; key Backspace; key Delete; key Escape", "", "click, click, delete, delete, close"},
+	} {
+		out, errOut := runUI(exe, c.script, html, css)
+		open := !strings.Contains(c.log, "close")
+		if want := fmt.Sprintf("S(text: %s, open: %t, log: [%s])\n", c.text, open, c.log); out != want || errOut != "" {
+			t.Errorf("%s\ngot  %s%swant %s", c.script, out, errOut, want)
+		}
 	}
 }
 

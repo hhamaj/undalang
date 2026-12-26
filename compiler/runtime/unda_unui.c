@@ -250,6 +250,8 @@ static UiExpr *ui_whole_expr(UiSrc *src, UiArena *a, const char *s, const char *
 /* templates */
 
 typedef struct UiPart { struct UiPart *next; const char *text; UiExpr *x; } UiPart;
+/* onkeydown.ctrl.s="save", with .window it doesn't matter where the focus is */
+typedef struct UiShortcut { struct UiShortcut *next; SDL_Keycode key, also; int mods; bool window, prevent; UiExpr *x; } UiShortcut;
 typedef struct UiTpl {
     struct UiTpl *next, *first;
     const char *tag, *at, *type;
@@ -258,13 +260,14 @@ typedef struct UiTpl {
     UiPart *text, *id, *cls, *style, *placeholder;
     char *var1, *var2;
     UiExpr *list, *key, *cond, *click, *submit, *model;
+    UiShortcut *keys;
     int branch; /* 1 u-if, 2 u-else-if, 3 u-else */
     bool disabled;
 } UiTpl;
 
 static const char *const ui_tags[] = {"html", "body", "div", "section", "header", "footer", "main", "nav", "p", "h1", "h2", "h3",
     "ul", "li", "form", "span", "strong", "label", "button", "input", "br", NULL};
-static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "onclick", "onsubmit",
+static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "onclick", "onsubmit", "onkeydown",
     "u-for", "u-key", "u-if", "u-else-if", "u-else", "u-model", NULL};
 
 static const char *ui_tag(const char *name) {
@@ -307,6 +310,48 @@ static UiPart *ui_parts(UiSrc *src, UiArena *a, const char *s, const char *end) 
     return first;
 }
 
+enum { UI_CTRL = 1, UI_SHIFT = 2, UI_ALT = 4, UI_META = 8 };
+
+/* name is the part of onkeydown.ctrl.s after onkeydown, at its place in the file. the names are Vue's, and
+ * slash, period and equal are Alpine's for the signs an attribute can't have in its name */
+static UiShortcut *ui_shortcut(UiParse *p, const char *name, const char *at) {
+    static const struct { const char *name; SDL_Keycode key, also; } names[] = {
+        {"enter", SDLK_RETURN, SDLK_KP_ENTER}, {"escape", SDLK_ESCAPE, 0}, {"esc", SDLK_ESCAPE, 0}, {"space", SDLK_SPACE, 0}, {"tab", SDLK_TAB, 0},
+        {"delete", SDLK_DELETE, SDLK_BACKSPACE}, {"backspace", SDLK_BACKSPACE, 0}, {"insert", SDLK_INSERT, 0},
+        {"up", SDLK_UP, 0}, {"down", SDLK_DOWN, 0}, {"left", SDLK_LEFT, 0}, {"right", SDLK_RIGHT, 0},
+        {"home", SDLK_HOME, 0}, {"end", SDLK_END, 0}, {"page-up", SDLK_PAGEUP, 0}, {"page-down", SDLK_PAGEDOWN, 0},
+        {"f1", SDLK_F1, 0}, {"f2", SDLK_F2, 0}, {"f3", SDLK_F3, 0}, {"f4", SDLK_F4, 0}, {"f5", SDLK_F5, 0}, {"f6", SDLK_F6, 0},
+        {"f7", SDLK_F7, 0}, {"f8", SDLK_F8, 0}, {"f9", SDLK_F9, 0}, {"f10", SDLK_F10, 0}, {"f11", SDLK_F11, 0}, {"f12", SDLK_F12, 0},
+        {"slash", SDLK_SLASH, 0}, {"period", SDLK_PERIOD, 0}, {"equal", SDLK_EQUALS, 0}, {NULL, 0, 0}};
+    static const char *const mods[] = {"ctrl", "shift", "alt", "meta"};
+    UiShortcut *k = ui_new(p->a, sizeof *k);
+    for (const char *s = name; *s == '.';) {
+        const char *part = ++s;
+        size_t n = strcspn(part, ".");
+        s += n;
+        char *word = ui_strn(p->a, part, n);
+        int mod = 0;
+        while (mod < 4 && strcmp(word, mods[mod])) mod++;
+        if (mod < 4) { k->mods |= 1 << mod; continue; }
+        if (!strcmp(word, "window")) { k->window = true; continue; }
+        if (!strcmp(word, "prevent")) { k->prevent = true; continue; }
+        /* a single character stands for itself, but capitals are written with shift */
+        int size = 0;
+        SDL_Keycode key = n ? (SDL_Keycode)u_utf8_decode((const unsigned char *)word, n, &size) : 0, also = 0;
+        if (!n || (size_t)size != n || (key >= 'A' && key <= 'Z')) key = 0;
+        for (int i = 0; !key && names[i].name; i++) if (!strcmp(word, names[i].name)) { key = names[i].key; also = names[i].also; }
+        if (!key) {
+            const char *hint = n > 1 ? ui_closest(word, &names[0].name, sizeof *names) : NULL;
+            ui_fail(p->src, at + (part - name), "onkeydown doesn't know the key \"%s\"%s%s%s", word, hint ? ", did you mean \"" : "", hint ? hint : "", hint ? "\"?" : "");
+        }
+        if (k->key) ui_fail(p->src, at + (part - name), "onkeydown takes one key, write a second attribute for \"%s\"", word);
+        k->key = key;
+        k->also = also;
+    }
+    if (!k->key) ui_fail(p->src, at - 9, "onkeydown needs a key, like onkeydown.escape");
+    return k;
+}
+
 static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, const char *v, const char *end) {
     UiSrc *src = p->src;
 #define UI_IS(s) (!strcmp(name, s))
@@ -323,7 +368,12 @@ static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, cons
             ui_fail(src, v, "type \"%s\" is not supported on %s", t->type, t->tag);
     } else if (UI_IS("onclick")) t->click = ui_whole_expr(src, p->a, v, end);
     else if (UI_IS("onsubmit")) t->submit = ui_whole_expr(src, p->a, v, end);
-    else if (UI_IS("u-key")) t->key = ui_whole_expr(src, p->a, v, end);
+    else if (!strncmp(name, "onkeydown", 9) && (!name[9] || name[9] == '.')) {
+        UiShortcut *k = ui_shortcut(p, name + 9, at + 9);
+        k->x = ui_whole_expr(src, p->a, v, end);
+        k->next = t->keys;
+        t->keys = k;
+    } else if (UI_IS("u-key")) t->key = ui_whole_expr(src, p->a, v, end);
     else if (UI_IS("u-model")) {
         t->model = ui_whole_expr(src, p->a, v, end);
         UiExpr *x = t->model;
@@ -908,6 +958,8 @@ typedef struct {
     float mx, my;
     UiKeep *keep;
     char *error;
+    bool no_text; /* a .prevent handler took the key, so what it types is dropped */
+    bool edited; /* the text in the focused input was typed, so the caret is right */
     bool lifted; /* some element is painted out of order, see ui_lift */
     int running; /* background jobs whose result isn't in yet */
     bool dirty, quit, moved;
@@ -2499,6 +2551,10 @@ static void ui_rebuild(void) {
     for (UiEl *e = ui->active ? ui_find(root, ui->active) : NULL; e; e = e->parent) e->state |= UI_ACTIVE;
     UiEl *f = ui_find(root, ui->focus);
     if (f) f->state |= UI_FOCUS;
+    /* a new text from a handler puts the caret at the end, like in a browser */
+    UiEl *was = f && f->value && !ui->edited ? ui_find(old_root, f->key) : NULL;
+    if (was && was->value && strcmp(was->value, f->value)) ui_keep(f->key, true)->caret = (int)strlen(f->value);
+    ui->edited = false;
     double t1 = ui_now();
     ui->lifted = false;
     ui_style(root);
@@ -2721,6 +2777,7 @@ static void ui_edit(UiEl *e, int from, int to, const char *text) {
     steps[--n] = (UStep){x->text, {0}};
     ui_loc(src, x->at);
     UValue v = uv_sb_value(&sb);
+    ui->edited = true;
     ui_set_state(u_with_path(ui_state, 8 - n, steps + n, v), "u-model");
 }
 
@@ -2733,8 +2790,47 @@ static UiEl *ui_next_focus(UiEl *e, bool *found) {
     return NULL;
 }
 
-static void ui_key(SDL_Keycode key, bool ctrl) {
-    UiEl *e = ui_find(ui->root, ui->focus);
+typedef struct { SDL_Keycode key, typed; int mods; bool altgr; } UiPress; /* typed: the character the layout makes of it */
+
+static bool ui_presses(const UiShortcut *k, const UiPress *p) {
+    if (k->mods == p->mods && !p->altgr && (k->key == p->key || (k->also && k->also == p->key))) return true;
+    /* ? or @ need shift or AltGr on some layouts, so what counts is the character */
+    bool plain = k->key <= ' ' || k->key == SDLK_DELETE || k->key & SDLK_SCANCODE_MASK || ui_digit((char)k->key) || (k->key >= 'a' && k->key <= 'z');
+    return !plain && k->key == p->typed && (k->mods | UI_SHIFT) == (p->mods | UI_SHIFT);
+}
+
+static UiShortcut *ui_on_key(const UiEl *e, const UiPress *p, bool window) {
+    if (!e->tpl || e->state & UI_DISABLED) return NULL;
+    for (UiShortcut *k = e->tpl->keys; k; k = k->next) if (k->window == window && ui_presses(k, p)) return k;
+    return NULL;
+}
+
+/* the last element with a .window handler for the key: a dialog comes after what it covers */
+static UiEl *ui_on_window_key(UiEl *e, const UiPress *p) {
+    for (UiEl *c = e->last; c; c = c->prev) { UiEl *f = ui_on_window_key(c, p); if (f) return f; }
+    return ui_on_key(e, p, true) ? e : NULL;
+}
+
+/* a press runs one handler, the closest one around the focus or else one for
+ * the window. what the key does by itself still happens after it, unless
+ * the handler has .prevent */
+static void ui_key(SDL_Keycode key, SDL_Keycode typed, SDL_Keymod mod) {
+    bool ctrl = mod & SDL_KMOD_CTRL;
+    int mods = (ctrl ? UI_CTRL : 0) | (mod & SDL_KMOD_SHIFT ? UI_SHIFT : 0) | (mod & SDL_KMOD_ALT ? UI_ALT : 0) | (mod & SDL_KMOD_GUI ? UI_META : 0);
+    UiPress press = {key, typed, mods, mod & SDL_KMOD_MODE};
+    UiEl *e = ui_find(ui->root, ui->focus), *on = e;
+    ui->no_text = false;
+    while (on && !ui_on_key(on, &press, false)) on = on->parent;
+    bool window = !on;
+    if (window) on = ui_on_window_key(ui->root, &press);
+    if (on) {
+        const UiShortcut *k = ui_on_key(on, &press, window);
+        ui->no_text = k->prevent;
+        ui_fire(on, k->x);
+        if (k->prevent) return;
+        ui_rebuild(); /* an edit below starts from the new state */
+        e = ui_find(ui->root, ui->focus);
+    }
     if (key == SDLK_TAB) {
         bool found = !e;
         UiEl *next = ui_next_focus(ui->root, &found);
@@ -2813,12 +2909,14 @@ static void ui_event(const SDL_Event *ev) {
     }
     case SDL_EVENT_TEXT_INPUT: {
         UiEl *e = ui_find(ui->root, ui->focus);
-        if (!e || !ui_is(e, "input")) break;
+        if (ui->no_text || !e || !ui_is(e, "input")) break;
         int len = (int)strlen(e->value), c = ui_keep(e->key, true)->caret;
         ui_edit(e, c < len ? c : len, c < len ? c : len, ev->text.text);
         break;
     }
-    case SDL_EVENT_KEY_DOWN: ui_key(ev->key.key, (ev->key.mod & SDL_KMOD_CTRL) != 0); break;
+    case SDL_EVENT_KEY_DOWN: 
+        ui_key(ev->key.key, SDL_GetKeyFromScancode(ev->key.scancode, ev->key.mod & (SDL_KMOD_SHIFT | SDL_KMOD_MODE), false), ev->key.mod);
+        break;
     default: break;
     }
 }
@@ -3101,7 +3199,7 @@ static void ui_loop(double ms) {
 /*
  * UNDA_UI_SCRIPT drives a window without a person, for tests and benchmarks.
  * commands are separated by ; and the window closes at the end:
- *   click SEL, type TEXT, key NAME, scroll SEL PX, wait MS, jobs (waits for
+ *   click SEL, type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
  *   background work), dump, shot FILE, bench N SEL
  */
 static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
@@ -3193,8 +3291,17 @@ static void ui_script(char *text) {
             ev.type = SDL_EVENT_TEXT_INPUT;
             ev.text.text = arg;
             ui_event(&ev);
-        } else if (!strcmp(cmd, "key")) ui_key(SDL_GetKeyFromName(arg), false);
-        else if (!strcmp(cmd, "scroll")) {
+        } else if (!strcmp(cmd, "key")) {
+            static const struct { const char *name; SDL_Keymod mod; } mods[] = {
+                {"ctrl+", SDL_KMOD_LCTRL}, {"shift+", SDL_KMOD_LSHIFT}, {"alt+", SDL_KMOD_LALT}, {"meta+", SDL_KMOD_LGUI}};
+            SDL_Keymod mod = 0;
+            for (int i = 0; i < 4; i++) if (!strncmp(arg, mods[i].name, strlen(mods[i].name))) { mod |= mods[i].mod; arg += strlen(mods[i].name); }
+            SDL_Keycode key = SDL_GetKeyFromName(arg);
+            if (!key) u_panic("UNDA_UI_SCRIPT: unknown key %s", arg);
+            int size = 0;
+            SDL_Keycode c = (SDL_Keycode)u_utf8_decode((const unsigned char *)arg, strlen(arg), &size);
+            ui_key(key, arg[size] ? key : c, mod);
+        } else if (!strcmp(cmd, "scroll")) {
             char *px = strrchr(arg, ' ');
             if (px) *px++ = 0;
             UiEl *e = ui_select(arg);
