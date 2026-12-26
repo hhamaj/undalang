@@ -1,0 +1,33 @@
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  color: #22222c;
+  font-family: sans-serif;
+  font-size: 14px;
+}
+
+form { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid #e4e4ec; }
+input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid #c9c9d6; border-radius: 6px; font-size: inherit; }
+input:focus { border-color: #4f46e5; }
+button { padding: 6px 12px; border: 1px solid #c9c9d6; border-radius: 6px; background: white; font-size: inherit; cursor: pointer; }
+button:hover { background: #f1f1f6; }
+.main { border-color: #4f46e5; background: #4f46e5; color: white; }
+.main:hover { background: #4338ca; }
+
+.grid { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.grid img { object-fit: cover; border-radius: 8px; background: #ececf4; cursor: pointer; }
+.small { width: 70px; height: 70px; }
+.medium { width: 138px; height: 138px; }
+.large { width: 230px; height: 230px; }
+footer { padding: 8px 12px; border-top: 1px solid #e4e4ec; color: #70707e; font-size: 13px; }
+
+.view { position: fixed; inset: 0; background: rgba(10, 10, 18, 0.92); color: white; }
+.photo { position: absolute; top: 5vh; left: 10vw; width: 80vw; height: 82vh; object-fit: contain; }
+.view p { position: absolute; left: 0; right: 0; bottom: 12px; margin: 0; text-align: center; color: #b8b8c6; }
+.view button { position: absolute; border-color: transparent; background: rgba(255, 255, 255, 0.12); color: white; font-size: 18px; }
+.view button:hover { background: rgba(255, 255, 255, 0.3); }
+.left { top: 46%; left: 14px; }
+.right { top: 46%; right: 14px; }
+.close { top: 14px; right: 14px; }

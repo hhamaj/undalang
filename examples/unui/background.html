@@ -1,0 +1,14 @@
+<form onsubmit="count">
+  <label>Primes below</label>
+  <input u-model="limit">
+  <button class="main" id="count">Count</button>
+</form>
+<div class="row">
+  <button id="click" onclick="click">Clicked ${clicks} times</button>
+  <button id="fail" onclick="read_missing">Read a missing file</button>
+</div>
+<p u-if="running > 0">${running} running, the buttons still work</p>
+<p u-else>Nothing is running</p>
+<ul>
+  <li u-for="line in log">${line}</li>
+</ul>

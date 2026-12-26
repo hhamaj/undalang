@@ -1,0 +1,68 @@
+// work in the background: the window keeps answering while numbers are counted
+import "unui" as unui
+import "arrays" as arrays
+
+struct State { limit: string, clicks: int, running: int, log: array[string] }
+
+// runs in the background, a few seconds for the numbers the buttons offer
+fn count_primes(limit: int) -> string {
+    let mut found = 0
+    let mut n = 2
+    while n < limit {
+        let mut d = 2
+        let mut prime = true
+        while prime && d * d <= n {
+            if n % d == 0 { prime = false }
+            d = d + 1
+        }
+        if prime { found = found + 1 }
+        n = n + 1
+    }
+    "${found} primes below ${limit}"
+}
+
+fn note(s: State, line: string) -> State {
+    let mut next = s
+    next.log = arrays.append(s.log, line)
+    next
+}
+
+fn count(s: State) -> State {
+    match try_int(s.limit) {
+        ok(limit) -> {
+            unui.start(win, count_primes, limit, "finished")
+            let mut next = s
+            next.running = s.running + 1
+            next
+        },
+        err(_) -> note(s, "\"${s.limit}\" is not a number")
+    }
+}
+fn read_missing(s: State) -> State {
+    unui.start(win, try_read_file, "/no/such/file", "finished")
+    let mut next = s
+    next.running = s.running + 1
+    next
+}
+
+// gets ok(what the work returned) or err(why it failed)
+fn finished(s: State, result) -> State {
+    let mut next = match result {
+        ok(line) -> note(s, line),
+        err(e) -> note(s, "failed: ${e}")
+    }
+    next.running = s.running - 1
+    next
+}
+fn click(s: State) -> State {
+    let mut next = s
+    next.clicks = s.clicks + 1
+    next
+}
+
+let win = unui.window("Background work", 460, 380)
+unui.load_layout(win, "background.html")
+unui.load_style(win, "background.css")
+unui.run(win, State("12000000", 0, 0, []), {
+    "count": count, "read_missing": read_missing, "finished": finished, "click": click
+})

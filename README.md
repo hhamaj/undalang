@@ -147,6 +147,9 @@ unui.run(win, State(0), {"add": add})
 
 ```sh
 ./unda run --native examples/unui/todo.unda
+./unda run --native examples/unui/menu.unda              # menus, dialogs, shortcuts
+./unda run --native examples/unui/photos.unda [folder]   # images, a folder read in the background
+./unda run --native examples/unui/background.unda        # long work while the window answers
 ```
 
 While the program runs, saving the HTML or CSS file updates the window and keeps the state. A mistake shows its position (`counter.css:10:3: colr is not supported, did you mean "color"?`) and the old screen stays.

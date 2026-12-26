@@ -1,0 +1,64 @@
+// a photo viewer: images, reading a folder in the background, a view on top
+//   ./unda run --native examples/unui/photos.unda [folder]
+import "unui" as unui
+import "arrays" as arrays
+import "strings" as strings
+import "process" as process
+import "os" as os
+
+// open is the photo shown large, -1 for none
+struct State { folder: string, photos: array[string], message: string, open: int, size: string }
+
+fn is_photo(name: string) -> bool {
+    let ending = arrays.last(strings.split(strings.lower(name), "."))
+    arrays.contains(["jpg", "jpeg", "png"], ending)
+}
+
+// runs in the background
+fn find(folder: string) {
+    let names = os.try_list_dir(folder)?
+    ok(arrays.map(arrays.filter(names, is_photo), fn(n) { folder + "/" + n }))
+}
+
+fn load(s: State) -> State {
+    unui.start(win, find, s.folder, "loaded")
+    let mut next = s
+    next.message = "Reading ${s.folder}"
+    next
+}
+fn loaded(s: State, found) -> State {
+    let mut next = s
+    match found {
+        ok(photos) -> {
+            next.photos = photos
+            next.message = "${len(photos)} photos"
+        },
+        err(e) -> {
+            next.photos = []
+            next.message = e
+        }
+    }
+    next
+}
+
+fn view(s: State, i: int) -> State {
+    let mut next = s
+    if i < len(s.photos) { next.open = i }
+    next
+}
+fn previous(s: State) -> State { if s.open > 0 { view(s, s.open - 1) } else { s } }
+fn close(s: State) -> State { view(s, -1) }
+fn resize(s: State, size: string) -> State {
+    let mut next = s
+    next.size = size
+    next
+}
+
+let args = process.args()
+let folder = if len(args) > 0 { args[0] } else { process.env("HOME") + "/Pictures" }
+let win = unui.window("Photos", 760, 560)
+unui.load_layout(win, "photos.html")
+unui.load_style(win, "photos.css")
+unui.run(win, load(State(folder, [], "", -1, "medium")), {
+    "load": load, "loaded": loaded, "view": view, "previous": previous, "close": close, "resize": resize
+})

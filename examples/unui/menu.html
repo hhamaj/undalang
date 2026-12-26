@@ -1,0 +1,49 @@
+<!-- .window: these work wherever the focus is -->
+<header onkeydown.ctrl.n.window="create" onkeydown.ctrl.d.window="copy" onkeydown.?.window="show_dialog('help')">
+  <div class="anchor">
+    <button id="file" onclick="show_menu('file')">File</button>
+    <div u-if="menu == 'file'" class="menu">
+      <button id="new" onclick="create">New <span>Ctrl+N</span></button>
+      <button onclick="copy">Duplicate <span>Ctrl+D</span></button>
+      <button onclick="ask">Delete <span>Del</span></button>
+    </div>
+  </div>
+  <button id="help" onclick="show_dialog('help')">Help</button>
+</header>
+
+<!-- the last rows open their menu upwards, the class is "true" for those -->
+<ul onkeydown.up.window="select(selected - 1)" onkeydown.down.window="select(selected + 1)" onkeydown.delete.window="ask">
+  <li u-for="i, file in files" class="${i == selected}">
+    <span class="name" onclick="select(i)">${file}</span>
+    <button class="more" onclick="row_menu(i)">...</button>
+    <div u-if="menu == 'row' && i == selected" class="menu right ${i > 2 && i > len(files) - 4}">
+      <button onclick="copy">Duplicate</button>
+      <button onclick="ask">Delete</button>
+    </div>
+  </li>
+</ul>
+<footer>${last}</footer>
+
+<!-- a click outside of a menu lands here -->
+<div u-if="menu != ''" class="outside" onclick="close" onkeydown.escape.window="close"></div>
+
+<div u-if="dialog != ''" class="shade" onclick="close"></div>
+<div u-if="dialog != ''" class="dialog" onkeydown.escape.window="close">
+  <div u-if="dialog == 'delete'" onkeydown.enter.prevent.window="remove">
+    <h2>Delete ${files[selected]}?</h2>
+    <p>Enter deletes it, Escape doesn't.</p>
+    <div class="buttons">
+      <button id="no" onclick="close" onkeydown.enter.prevent="close">Cancel</button>
+      <button id="yes" class="danger" onclick="remove">Delete</button>
+    </div>
+  </div>
+  <div u-else>
+    <h2>Shortcuts</h2>
+    <p><strong>Up, Down</strong> select</p>
+    <p><strong>Ctrl+N</strong> new file</p>
+    <p><strong>Ctrl+D</strong> duplicate</p>
+    <p><strong>Delete</strong> delete</p>
+    <p><strong>Escape</strong> close a menu or this</p>
+    <div class="buttons"><button onclick="close">Close</button></div>
+  </div>
+</div>

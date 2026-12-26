@@ -1,0 +1,74 @@
+:root { --accent: #4f46e5; --line: #e4e4ec; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  color: #22222c;
+  font-family: sans-serif;
+  font-size: 14px;
+}
+
+button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+button:hover { background: #ececf4; }
+
+header { display: flex; gap: 4px; padding: 6px; border-bottom: 1px solid var(--line); background: #f7f7fb; }
+footer { padding: 8px 14px; border-top: 1px solid var(--line); color: #70707e; font-size: 13px; }
+
+/* a menu hangs below the closest positioned element around it */
+.anchor { position: relative; }
+.menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 2;
+  width: 170px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #cfcfdb;
+  border-radius: 8px;
+  background: white;
+}
+.menu.right { top: 28px; left: auto; right: 8px; width: 130px; }
+.menu.right.true { top: auto; bottom: 28px; }
+.menu button { display: flex; justify-content: space-between; text-align: left; }
+.menu button:hover { background: var(--accent); color: white; }
+.menu span { color: #9a9aa8; }
+.menu button:hover span { color: #d8d6fb; }
+.outside { position: fixed; inset: 0; z-index: 1; }
+
+ul { flex: 1; margin: 0; padding: 6px; overflow-y: auto; list-style: none; }
+li { position: relative; display: flex; align-items: center; border-radius: 6px; }
+li.true { background: #e6e4fc; }
+.name { flex: 1; padding: 7px 10px; cursor: pointer; }
+.more { margin-right: 8px; color: #70707e; }
+
+.shade { position: fixed; inset: 0; z-index: 3; background: rgba(20, 20, 40, 0.45); }
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  width: 300px;
+  height: 220px;
+  margin: auto;
+  box-sizing: border-box;
+  padding: 20px;
+  border-radius: 12px;
+  background: white;
+}
+h2 { margin: 0 0 12px; font-size: 17px; }
+p { margin: 4px 0; color: #55555f; }
+.buttons { position: absolute; right: 16px; bottom: 16px; display: flex; gap: 8px; }
+.buttons button { border: 1px solid #c9c9d6; padding: 6px 14px; }
+.buttons .danger { border-color: #b00020; background: #b00020; color: white; }

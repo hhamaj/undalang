@@ -157,6 +157,34 @@ func TestUITodo(t *testing.T) {
 	}
 }
 
+// the other examples start and get through a few steps without an error
+func TestUIExamples(t *testing.T) {
+	dir, _ := filepath.Abs("../examples/unui")
+	for name, script := range map[string]string{
+		"menu":       "click #file; click #new; key Up; click li:last-child .more; key Escape; key Delete; key Return; key ?; key Escape",
+		"photos":     "jobs; click .grid img; key Right; key Space; key Left; key Escape; click #large; shot /dev/null",
+		"background": "click input; key Backspace; key Backspace; key Backspace; click #count; click #fail; click #click; jobs",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join(dir, name+".unda"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := strings.NewReplacer(`"`+name+`.html"`, `"`+dir+`/`+name+`.html"`, `"`+name+`.css"`, `"`+dir+`/`+name+`.css"`, "unui.run(", "println(unui.run(", "\n})", "\n}))").Replace(string(src))
+			photos, _ := filepath.Abs("unui")
+			out, errOut := runUI(buildUI(t, code), script, photos)
+			want := map[string]string{
+				"menu":       `last: deleted chapter 12.txt)`,
+				"photos":     `message: 2 photos, open: -1, size: large)`,
+				"background": `clicks: 1, running: 0, log: [`,
+			}[name]
+			if errOut != "" || !strings.Contains(out, want) {
+				t.Errorf("got %s%swant %s", out, errOut, want)
+			}
+		})
+	}
+}
+
 // clicks go to what's painted on top: by z-index, through boxes that only clip
 // their own content, and not where an element is cut off
 func TestUILayers(t *testing.T) {

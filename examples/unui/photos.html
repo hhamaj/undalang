@@ -1,0 +1,21 @@
+<form onsubmit="load">
+  <input id="folder" u-model="folder" placeholder="A folder with photos">
+  <button class="main">Open</button>
+  <button type="button" id="small" onclick="resize('small')">S</button>
+  <button type="button" onclick="resize('medium')">M</button>
+  <button type="button" id="large" onclick="resize('large')">L</button>
+</form>
+
+<div class="grid">
+  <img u-for="i, photo in photos" u-virtual class="${size}" src="${photo}" alt="" onclick="view(i)">
+</div>
+<footer>${message}</footer>
+
+<div u-if="open >= 0" class="view" onkeydown.escape.window="close"
+    onkeydown.left.window="previous" onkeydown.right.window="view(open + 1)" onkeydown.space.prevent.window="view(open + 1)">
+  <img class="photo" src="${photos[open]}" alt="This file can't be shown">
+  <p>${open + 1} of ${len(photos)}</p>
+  <button class="left" onclick="previous">&lt;</button>
+  <button class="right" onclick="view(open + 1)">&gt;</button>
+  <button class="close" onclick="close">&times;</button>
+</div>

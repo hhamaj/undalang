@@ -1,0 +1,59 @@
+// menus, dialogs and shortcuts: position, z-index and onkeydown
+import "unui" as unui
+import "arrays" as arrays
+
+// menu is the menu that's open ("" for none), dialog the same for dialogs
+struct State { files: array[string], selected: int, menu: string, dialog: string, made: int, last: string }
+
+fn show_menu(s: State, name: string) -> State {
+    let mut next = s
+    next.menu = name
+    next
+}
+fn show_dialog(s: State, name: string) -> State {
+    let mut next = show_menu(s, "")
+    next.dialog = name
+    next
+}
+fn close(s: State) -> State { show_dialog(s, "") }
+
+fn select(s: State, i: int) -> State {
+    let mut next = s
+    next.selected = if i < 0 { 0 } else if i >= len(s.files) { len(s.files) - 1 } else { i }
+    next
+}
+fn row_menu(s: State, i: int) -> State { show_menu(select(s, i), "row") }
+
+fn create(s: State) -> State {
+    let mut next = close(s)
+    next.made = s.made + 1
+    let name = "untitled ${next.made}.txt"
+    next.files = arrays.append(next.files, name)
+    next.last = "created ${name}"
+    select(next, len(next.files) - 1)
+}
+fn copy(s: State) -> State {
+    if len(s.files) == 0 { return close(s) }
+    let mut next = close(s)
+    let name = "copy of ${s.files[s.selected]}"
+    next.files = arrays.append(next.files, name)
+    next.last = "created ${name}"
+    next
+}
+fn ask(s: State) -> State { if len(s.files) == 0 { s } else { show_dialog(s, "delete") } }
+fn remove(s: State) -> State {
+    let mut next = close(s)
+    let name = s.files[s.selected]
+    next.files = arrays.filter(s.files, fn(f) { f != name })
+    next.last = "deleted ${name}"
+    select(next, if s.selected < len(next.files) { s.selected } else { s.selected - 1 })
+}
+
+let files = arrays.map(arrays.range(1, 13), fn(i) { "chapter ${i}.txt" })
+let win = unui.window("Menus and shortcuts", 520, 420)
+unui.load_layout(win, "menu.html")
+unui.load_style(win, "menu.css")
+unui.run(win, State(files, 0, "", "", 0, "press ? for the shortcuts"), {
+    "show_menu": show_menu, "show_dialog": show_dialog, "close": close, "select": select,
+    "row_menu": row_menu, "create": create, "copy": copy, "ask": ask, "remove": remove
+})
