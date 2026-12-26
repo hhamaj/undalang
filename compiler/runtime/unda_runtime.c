@@ -3224,7 +3224,7 @@ static const UBuiltinDef u_shell_defs[] = {
     {"run", ush_run, "shell.run"}, {"try_run", ush_try_run, "shell.try_run"}, {NULL, NULL, NULL}};
 
 #ifdef UNDA_UI
-static const UBuiltinDef u_ui_defs[6]; /* unda_unui.c */
+static const UBuiltinDef u_ui_defs[7]; /* unda_unui.c */
 #endif
 
 static UValue u_std_module(const char *name) {

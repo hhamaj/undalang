@@ -261,9 +261,10 @@ var GlobalBuiltins = map[string]*Signature{
 // StdModules mirrors builtins.StdModules
 var StdModules = map[string]map[string]*Signature{
 	"unui": {
-		"window":      sig("unui.window", 3, 3, KPointer, KString, KInt, KInt),
+		"window":      sig("unui.window", 3, 4, KPointer, KString, KInt, KInt, KMap),
 		"load_layout": sig("unui.load_layout", 2, 2, KNil, KPointer, KString),
 		"load_style":  sig("unui.load_style", 2, 2, KNil, KPointer, KString),
+		"scroll_to":   sig("unui.scroll_to", 3, 3, KNil, KPointer, KString, KInt),
 		"start":       sig("unui.start", 4, 4, KNil, KPointer, KCall, KUnknown, KString),
 		"run":         sig("unui.run", 3, 3, KUnknown, KPointer, KStruct|KMap, KMap),
 	},

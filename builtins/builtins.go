@@ -177,7 +177,7 @@ func StdModules(apply Applier) map[string]*object.Module {
 // unuiModule only exists natively (compiler/runtime/unda_unui.c), like extern
 func unuiModule() map[string]object.Object {
 	out := map[string]object.Object{}
-	for _, name := range []string{"window", "load_layout", "load_style", "run", "start"} {
+	for _, name := range []string{"window", "load_layout", "load_style", "run", "start", "scroll_to"} {
 		out[name] = builtin(func(...object.Object) object.Object {
 			return errorf("unui.%s needs the native backend, run with --native or use unda build", name)
 		})

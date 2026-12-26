@@ -1,0 +1,15 @@
+<form onsubmit="start" onkeydown.escape.window="quit" onkeydown.up.window="select(selected - 1)" onkeydown.down.window="select(selected + 1)">
+  <input u-model="query" oninput="search" placeholder="Search apps" autofocus>
+</form>
+
+<div id="found">
+  <div u-for="i, app in found" u-virtual class="app ${i == selected}" onclick="launch(i)">
+    <img u-if="app.icon != ''" src="${app.icon}" alt="">
+    <span u-else class="letter">${first(app.name)}</span>
+    <div class="text">
+      <div class="name">${app.name}</div>
+      <div class="about">${app.about}</div>
+    </div>
+  </div>
+  <p u-if="len(found) == 0">No app is called that</p>
+</div>

@@ -261,15 +261,15 @@ typedef struct UiTpl {
     int order;
     UiPart *text, *id, *cls, *style, *placeholder, *source, *alt, *size[2]; /* size: width and height of img */
     char *var1, *var2;
-    UiExpr *list, *key, *cond, *click, *submit, *model;
+    UiExpr *list, *key, *cond, *click, *submit, *input, *model;
     UiShortcut *keys;
     int branch; /* 1 u-if, 2 u-else-if, 3 u-else */
-    bool disabled, virtual;
+    bool disabled, virtual, autofocus;
 } UiTpl;
 
 static const char *const ui_tags[] = {"html", "body", "div", "section", "header", "footer", "main", "nav", "p", "h1", "h2", "h3",
     "ul", "li", "form", "span", "strong", "label", "button", "input", "br", "img", NULL};
-static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "onclick", "onsubmit", "onkeydown",
+static const char *const ui_attrs[] = {"id", "class", "style", "type", "placeholder", "disabled", "autofocus", "onclick", "oninput", "onsubmit", "onkeydown",
     "src", "alt", "width", "height",
     "u-for", "u-key", "u-virtual", "u-if", "u-else-if", "u-else", "u-model", NULL};
 
@@ -358,12 +358,13 @@ static UiShortcut *ui_shortcut(UiParse *p, const char *name, const char *at) {
 static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, const char *v, const char *end) {
     UiSrc *src = p->src;
 #define UI_IS(s) (!strcmp(name, s))
-    if (!v && !UI_IS("disabled") && !UI_IS("u-else") && !UI_IS("u-virtual")) ui_fail(src, at, "%s needs a value", name);
+    if (!v && !UI_IS("disabled") && !UI_IS("autofocus") && !UI_IS("u-else") && !UI_IS("u-virtual")) ui_fail(src, at, "%s needs a value", name);
     if (UI_IS("id")) t->id = ui_parts(src, p->a, v, end);
     else if (UI_IS("class")) t->cls = ui_parts(src, p->a, v, end);
     else if (UI_IS("style")) t->style = ui_parts(src, p->a, v, end);
     else if (UI_IS("placeholder")) t->placeholder = ui_parts(src, p->a, v, end);
     else if (UI_IS("disabled")) t->disabled = true;
+    else if (UI_IS("autofocus")) t->autofocus = true;
     else if (UI_IS("u-virtual")) t->virtual = true;
     else if (UI_IS("src") || UI_IS("alt") || UI_IS("width") || UI_IS("height")) {
         if (strcmp(t->tag, "img")) ui_fail(src, at, "%s only works on img", name);
@@ -378,6 +379,7 @@ static void ui_attr(UiParse *p, UiTpl *t, const char *name, const char *at, cons
         if (strcmp(t->type, button ? "submit" : "text") && !(button && !strcmp(t->type, "button")))
             ui_fail(src, v, "type \"%s\" is not supported on %s", t->type, t->tag);
     } else if (UI_IS("onclick")) t->click = ui_whole_expr(src, p->a, v, end);
+    else if (UI_IS("oninput")) t->input = ui_whole_expr(src, p->a, v, end);
     else if (UI_IS("onsubmit")) t->submit = ui_whole_expr(src, p->a, v, end);
     else if (!strncmp(name, "onkeydown", 9) && (!name[9] || name[9] == '.')) {
         UiShortcut *k = ui_shortcut(p, name + 9, at + 9);
@@ -973,11 +975,12 @@ typedef struct UiKeep {
     bool warned;
 } UiKeep;
 
+/* the rows of one u-for */
 typedef struct UiList {
     struct UiList *next;
     const UiTpl *tpl;
     UiEl *parent, *first;
-    UiKeep *keep;
+    UiKeep *keep; /* only with u-virtual */
     int from, to, n; /* the rows that were built, out of n */
 } UiList;
 
@@ -998,10 +1001,15 @@ typedef struct {
     float mx, my;
     UiKeep *keep;
     char *error;
-    UiList *lists; /* this frame's u-virtual lists */
+    UiList *lists; /* this frame's */
     bool again; /* one of them needs other rows than it has */
     uint64_t dragged; /* the element whose scroll bar the mouse holds, drag_at from the top of its thumb */
     float drag_at;
+    UiEl *wants_focus; /* the first element with autofocus */
+    char *show; /* unui.scroll_to: the element around the row, and where it was called */
+    int64_t show_row;
+    const char *show_file;
+    int show_line, show_col;
     bool no_text; /* a .prevent handler took the key, so what it types is dropped */
     bool edited; /* the text in the focused input was typed, so the caret is right */
     bool lifted; /* some element is painted out of order, see ui_lift */
@@ -1654,6 +1662,7 @@ static void ui_build_one(UiEl *parent, const UiTpl *t, UiEnv *env, uint64_t key)
     e->cls = ui_text(t->src, t->cls, env);
     e->inl = ui_text(t->src, t->style, env);
     if (t->disabled) e->state |= UI_DISABLED;
+    if (t->autofocus && !ui->wants_focus) ui->wants_focus = e;
     if (!strcmp(t->tag, "input")) {
         e->text = ui_text(t->src, t->placeholder, env);
         if (t->model) {
@@ -1695,10 +1704,13 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
         if (b) u_arr_push(ui_held.as.a, uv_arrv(b));
         size_t from = 0, to = a->len;
         UiList *list = NULL;
-        if (t->virtual && a->len) {
+        if (a->len) {
             list = ui_new(&ui->frame_mem, sizeof *list);
-            *list = (UiList){ui->lists, t, parent, NULL, ui_keep(key, true), 0, 0, (int)a->len};
+            *list = (UiList){ui->lists, t, parent, NULL, NULL, 0, (int)a->len, (int)a->len};
             ui->lists = list;
+        }
+        if (list && t->virtual) {
+            list->keep = ui_keep(key, true);
             const UiKeep *s = ui_keep(list->keep->scroller, false);
             ui_rows(list->keep, list->n, s ? s->scroll : 0, 1, &list->from, &list->to);
             from = (size_t)list->from;
@@ -1723,7 +1735,7 @@ static void ui_build(UiEl *parent, const UiTpl *t, UiEnv *env) {
             ui_build_one(parent, t, inner, k);
             if (list && i == from) list->first = parent->last;
         }
-        if (list) ui_room(parent, list->keep, list->n - list->to);
+        if (list && list->keep) ui_room(parent, list->keep, list->n - list->to);
     }
 }
 
@@ -3099,6 +3111,53 @@ static UiEl *ui_find(UiEl *e, uint64_t key) {
     return NULL;
 }
 
+static UiEl *ui_select(const char *who, const char *text);
+
+static UiEl *ui_scroller(const UiEl *e) {
+    UiEl *box = ui_box(e);
+    while (box && !ui_scrolls(box)) box = ui_box(box);
+    return box;
+}
+
+/* scrolls just as far as it takes to see the row unui.scroll_to asked for, like
+ * scrollIntoView with block: "nearest". returns whether that moved something
+ * shortcut: only the closest box that scrolls, not the ones around it */
+static bool ui_show_row(void) {
+    char *selector = ui->show;
+    ui->show = NULL;
+    U_LOC(ui->show_file, ui->show_line, ui->show_col);
+    UiEl *around = ui_select("unui.scroll_to", selector), *row = NULL;
+    const UiTpl *t = around->tpl ? around->tpl->first : NULL;
+    while (t && !t->list) t = t->next;
+    if (!t) u_panic("unui.scroll_to: there's no u-for directly in %s", selector);
+    const UiList *l = ui->lists;
+    while (l && !(l->parent == around && l->tpl == t)) l = l->next; /* none for an empty list */
+    free(selector);
+    if (!l || ui->show_row < 0 || ui->show_row >= l->n) return false;
+    UiEl *box = ui_scroller(l->first);
+    if (!box) return false;
+    float x, y, bx, by, h;
+    if (l->keep) {
+        y = l->keep->top + (float)(ui->show_row / l->keep->cols) * l->keep->pitch;
+        h = l->keep->rowh;
+    } else {
+        int64_t i = 0;
+        for (row = l->first; i < ui->show_row && row->next; row = row->next) i++;
+        ui_origin(row, &x, &y);
+        ui_origin(box, &bx, &by);
+        y -= by;
+        h = row->h;
+    }
+    y -= box->st.bw[0];
+    float view = box->parent ? box->h - box->st.bw[0] - box->st.bw[2] : ui->vh, now = ui_scroll(box), next = now;
+    if (y + h > now + view) next = y + h - view;
+    if (y < next) next = y;
+    next = fmaxf(0, fminf(ui_max_scroll(box), next));
+    if (next == now) return false;
+    ui_keep(box->key, true)->scroll = next;
+    return true;
+}
+
 /* measures the u-virtual lists after a layout, and finds out whether they have
  * the rows that are in view. mostly they do, the last frame said what to build */
 static void ui_measure_lists(void) {
@@ -3107,6 +3166,7 @@ static void ui_measure_lists(void) {
         UiEl *f = l->first, *s = f->next;
         const UiEl *p = l->parent;
         UiKeep *k = l->keep;
+        if (!k) continue;
         if (p->st.display == K_NONE || f->st.display == K_NONE) continue;
         bool flex = p->st.display == K_FLEX, wrap = flex && p->st.dir == K_ROW;
         if (p->lines || f->parent != p || ui_out(f) || (wrap && p->st.wrap != K_WRAP))
@@ -3135,8 +3195,7 @@ static void ui_measure_lists(void) {
         k->mb = flex ? f->mar[2] : f->mb.pos + f->mb.neg;
         k->pitch = flex ? f->h + k->mt + k->mb + p->st.rowgap : built > 1 ? s->y - f->y : f->h;
         if (k->pitch < 1) k->pitch = 1;
-        const UiEl *box = ui_box(f);
-        while (box && !ui_scrolls(box)) box = ui_box(box);
+        const UiEl *box = ui_scroller(f);
         float x, y, bx, by;
         ui_origin(f, &x, &y);
         ui_origin(box, &bx, &by);
@@ -3151,6 +3210,8 @@ static void ui_measure_lists(void) {
     }
 }
 
+static void ui_set_focus(UiEl *e);
+static bool ui_focusable(const UiEl *e);
 /* frames */
 
 static double ui_now(void) { return (double)SDL_GetTicksNS() / 1e6; }
@@ -3194,6 +3255,7 @@ static void ui_rebuild(void) {
     double t0 = ui_now();
     ui_held = uv_arrv(u_arr_new(16));
     ui->lists = NULL;
+    ui->wants_focus = NULL;
     UiEl *root = ui_append(NULL, ui_tags[0]), *body = ui_append(root, ui_tags[1]);
     root->key = 1;
     body->key = 2;
@@ -3202,6 +3264,9 @@ static void ui_rebuild(void) {
     for (UiEl *e = ui_find(root, ui->hot); e; e = e->parent) e->state |= UI_HOVER;
     for (UiEl *e = ui->active ? ui_find(root, ui->active) : NULL; e; e = e->parent) e->state |= UI_ACTIVE;
     UiEl *f = ui_find(root, ui->focus);
+    /* autofocus is for when the element appears, and takes the focus from nobody */
+    UiEl *w = ui->wants_focus;
+    if (!f && w && ui_focusable(w) && !(old_root && ui_find(old_root, w->key))) ui_set_focus(f = w);
     if (f) f->state |= UI_FOCUS;
     /* a new text from a handler puts the caret at the end, like in a browser */
     UiEl *was = f && f->value && !ui->edited ? ui_find(old_root, f->key) : NULL;
@@ -3269,6 +3334,7 @@ static void ui_frame(void) {
     ui_measure();
     ui_rebuild();
     for (int i = 0; i < 4 && ui->again; i++) ui_rebuild();
+    if (ui->show && ui_show_row()) for (int i = 0; i < 4 && (!i || ui->again); i++) ui_rebuild();
     ui_place(ui->root, 0, 0);
     if (ui->moved) {
         /* what's under the mouse can only be known after layout */
@@ -3436,6 +3502,7 @@ static void ui_edit(UiEl *e, int from, int to, const char *text) {
     UValue v = uv_sb_value(&sb);
     ui->edited = true;
     ui_set_state(u_with_path(ui_state, 8 - n, steps + n, v), "u-model");
+    if (e->tpl->input) ui_fire(e, e->tpl->input);
 }
 
 static UiEl *ui_next_focus(UiEl *e, bool *found) {
@@ -3892,12 +3959,12 @@ static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
     return NULL;
 }
 
-static UiEl *ui_select(const char *text) {
-    UiSrc src = {"UNDA_UI_SCRIPT", text, text + strlen(text)};
+static UiEl *ui_select(const char *who, const char *text) {
+    UiSrc src = {who, text, text + strlen(text)};
     UiParse p = {&src, src.buf, src.end, &ui->frame_mem};
     int weight;
     UiEl *e = ui_query(ui->root, ui_selector(&p, &weight));
-    if (!e) u_panic("UNDA_UI_SCRIPT: nothing matches %s", text);
+    if (!e) u_panic("%s: nothing matches %s", who, text);
     return e;
 }
 
@@ -3930,7 +3997,7 @@ static void ui_bench(int n, const char *sel) {
     for (int i = 0; i < n; i++) {
         size_t c0 = u_gc_collections;
         double t0 = ui_now();
-        ui_click(ui_select(sel));
+        ui_click(ui_select("UNDA_UI_SCRIPT", sel));
         double t1 = ui_now();
         ui_frame();
         ms[i] = ui_now() - t0;
@@ -3958,7 +4025,7 @@ static void ui_script(char *text) {
         while (SDL_PollEvent(&ev)) {}
         if (!*cmd) continue;
         if (!strcmp(cmd, "click")) {
-            UiEl *e = ui_select(arg);
+            UiEl *e = ui_select("UNDA_UI_SCRIPT", arg);
             ui->mx = e->ax + e->w / 2;
             ui->my = e->ay + e->h / 2;
             for (int up = 0; up < 2; up++) {
@@ -3999,7 +4066,7 @@ static void ui_script(char *text) {
         } else if (!strcmp(cmd, "scroll")) {
             char *px = strrchr(arg, ' ');
             if (px) *px++ = 0;
-            UiEl *e = ui_select(arg);
+            UiEl *e = ui_select("UNDA_UI_SCRIPT", arg);
             ui_keep(e->key, true)->scroll = fminf(px ? strtof(px, NULL) : 0, ui_max_scroll(e));
         } else if (!strcmp(cmd, "wait")) ui_loop(atof(arg));
         else if (!strcmp(cmd, "jobs")) while (ui->running) ui_loop(1);
@@ -4027,11 +4094,25 @@ static void ui_want_window(UValue v, const char *fn) {
 
 U_BUILTIN_FN(uui_window) {
     (void)env_;
-    U_ARGC("unui.window", 3);
+    if (argc != 4) U_ARGC("unui.window", 3);
     UStr *title = u_want_str(argv[0], "unui.window argument 1");
     if (argv[1].tag != U_INT || argv[2].tag != U_INT) u_panic("unui.window size must be INTEGER");
     if (argv[1].as.i < 1 || argv[1].as.i > 16384 || argv[2].as.i < 1 || argv[2].as.i > 16384) u_panic("unui.window size is out of range");
     if (ui) u_panic("unui.window: only one window is supported");
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (argc == 4) {
+        if (argv[3].tag != U_MAP) u_panic("unui.window options must be MAP, got %s", u_type_name(argv[3]));
+        UMap *m = argv[3].as.m;
+        for (size_t i = 0; i < m->len; i++) {
+            UValue k = m->entries[i].key, v = m->entries[i].value;
+            const char *name = k.tag == U_STR ? k.as.s->data : "";
+            bool frame = !strcmp(name, "frame");
+            if (!frame && strcmp(name, "resizable")) u_panic("unui.window knows the options frame and resizable, not %s", *name ? name : u_type_name(k));
+            if (v.tag != U_BOOL) u_panic("unui.window option %s must be BOOLEAN, got %s", name, u_type_name(v));
+            if (!v.as.b && frame) flags |= SDL_WINDOW_BORDERLESS;
+            if (!v.as.b && !frame) flags &= ~SDL_WINDOW_RESIZABLE;
+        }
+    }
     /*
      * draws on the CPU. a GPU driver alone takes more memory than the whole
      * program, and NVIDIA's OpenGL froze a desktop with this module (Xid 13).
@@ -4046,7 +4127,6 @@ U_BUILTIN_FN(uui_window) {
     if (FT_Init_FreeType(&ui_ft) || !FcInit()) u_panic("cannot load fonts");
     ui = u_xalloc(sizeof *ui);
     ui_sprites = u_xalloc(UI_SPRITES * sizeof *ui_sprites);
-    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (!SDL_CreateWindowAndRenderer(title->data, (int)argv[1].as.i, (int)argv[2].as.i, flags, &ui->win, &ui->ren))
         u_panic("cannot open a window: %s%s", SDL_GetError(), !strcmp(SDL_GetCurrentVideoDriver(), "wayland") ? ", on Wayland unui needs Xwayland" : "");
     ui->atlas = ui_texture(UI_ATLAS, UI_ATLAS);
@@ -4084,6 +4164,24 @@ U_BUILTIN_FN(uui_load_style) {
     free(ui->style_path);
     ui->style_path = ui_resolve(u_want_str(argv[1], "unui.load_style argument 2")->data);
     ui_load_style();
+    return uv_nil();
+}
+
+/* the row is only looked up after the next layout, a handler that calls this
+ * usually changes the rows too */
+U_BUILTIN_FN(uui_scroll_to) {
+    (void)env_;
+    U_ARGC("unui.scroll_to", 3);
+    ui_want_window(argv[0], "unui.scroll_to");
+    UStr *selector = u_want_str(argv[1], "unui.scroll_to argument 2");
+    if (argv[2].tag != U_INT) u_panic("unui.scroll_to argument 3 must be INTEGER, got %s", u_type_name(argv[2]));
+    free(ui->show);
+    ui->show = strdup(selector->data);
+    ui->show_row = argv[2].as.i;
+    ui->show_file = u_file;
+    ui->show_line = u_line;
+    ui->show_col = u_col;
+    ui->dirty = true;
     return uv_nil();
 }
 
@@ -4137,4 +4235,5 @@ U_BUILTIN_FN(uui_run) {
 
 static const UBuiltinDef u_ui_defs[] = {
     {"window", uui_window, "unui.window"}, {"load_layout", uui_load_layout, "unui.load_layout"},
-    {"load_style", uui_load_style, "unui.load_style"}, {"run", uui_run, "unui.run"}, {"start", uui_start, "unui.start"}, {NULL, NULL, NULL}};
+    {"load_style", uui_load_style, "unui.load_style"}, {"run", uui_run, "unui.run"}, {"start", uui_start, "unui.start"},
+    {"scroll_to", uui_scroll_to, "unui.scroll_to"}, {NULL, NULL, NULL}};

@@ -1,0 +1,163 @@
+// a launcher: type a few letters, Enter starts the app and closes the window.
+// build it once and bind the program to a key in your desktop's settings:
+//   ./unda build examples/unui/launcher.unda -o ~/.local/bin/unda-launcher
+import "unui" as unui
+import "arrays" as arrays
+import "strings" as strings
+import "process" as process
+import "json" as json
+import "maps" as maps
+import "os" as os
+
+// words is what else a search finds the app by
+struct App { id: string, name: string, about: string, words: string, command: string, terminal: bool, icon: string, uses: int }
+struct State { apps: array[App], found: array[App], query: string, selected: int }
+
+fn env(name: string, otherwise: string) -> string {
+    let v = process.env(name)
+    if v == "" { otherwise } else { v }
+}
+
+let home = process.env("HOME")
+let data = env("XDG_DATA_HOME", home + "/.local/share")
+let counts_file = data + "/unda-launcher.json"
+let desktops = strings.split(process.env("XDG_CURRENT_DESKTOP"), ":")
+let language = strings.split(strings.split(process.env("LANG"), ".")[0], "_")[0]
+
+let folders = arrays.filter(arrays.append(strings.split(env("XDG_DATA_DIRS", "/usr/local/share:/usr/share"), ":"), data),
+    fn(d) { os.is_dir(d + "/applications") })
+
+// where icons with pixels are, the sizes that look best in the list first
+fn icon_folders() -> array[string] {
+    let mut out = []
+    for size in ["64x64", "96x96", "128x128", "48x48", "256x256", "512x512", "32x32"] {
+        for d in folders { out = arrays.append(out, "${d}/icons/hicolor/${size}/apps/") }
+    }
+    for d in folders { out = arrays.append(out, d + "/pixmaps/") }
+    arrays.filter(out, os.is_dir)
+}
+let icons = icon_folders()
+
+fn find_icon(name: string) -> string {
+    if name == "" { return "" }
+    if strings.has_prefix(name, "/") { return if strings.has_suffix(name, ".png") { name } else { "" } }
+    for d in icons {
+        let path = d + name + ".png"
+        if os.exists(path) { return path }
+    }
+    ""
+}
+
+// the [Desktop Entry] part of a .desktop file
+fn read_entry(path: string) -> map {
+    let mut entry = {}
+    let mut inside = false
+    match try_read_file(path) {
+        ok(text) -> {
+            for line in strings.lines(text) {
+                if strings.has_prefix(line, "[") { inside = line == "[Desktop Entry]" }
+                else if inside {
+                    let parts = strings.split(line, "=")
+                    if len(parts) > 1 { entry[strings.trim(parts[0])] = strings.trim(strings.join(arrays.slice(parts, 1, len(parts)), "=")) }
+                }
+            }
+        },
+        err(_) -> {}
+    }
+    entry
+}
+
+// Exec has places for files to open, there are none here
+fn clean(command: string) -> string {
+    let mut out = command
+    for code in ["%f", "%F", "%u", "%U", "%i", "%c", "%k", "%d", "%D", "%n", "%N", "%v", "%m"] { out = strings.replace(out, code, "") }
+    strings.trim(strings.replace(out, "%%", "%"))
+}
+
+// what letters are compared as. İ and ı count as i, so either keyboard finds both
+fn fold(s: string) -> string { strings.lower(strings.replace(strings.replace(s, "İ", "i"), "ı", "i")) }
+
+fn shown(entry: map) -> bool {
+    let is_here = fn(list) { arrays.any(strings.split(list, ";"), fn(d) { d != "" && arrays.contains(desktops, d) }) }
+    let only = maps.get(entry, "OnlyShowIn", "")
+    maps.get(entry, "Type", "") == "Application" && maps.get(entry, "Exec", "") != ""
+        && maps.get(entry, "NoDisplay", "") != "true" && maps.get(entry, "Hidden", "") != "true"
+        && (only == "" || is_here(only)) && !is_here(maps.get(entry, "NotShowIn", ""))
+}
+
+fn load_apps() -> array[App] {
+    let uses = match try_read_file(counts_file) {
+        ok(text) -> match json.try_parse(text) { ok(v) -> v, err(_) -> {} },
+        err(_) -> {}
+    }
+    let mut apps = []
+    let mut seen = {}
+    // the user's own files come first and hide the system's of the same name
+    for folder in arrays.reverse(folders) {
+        for file in os.list_dir(folder + "/applications") {
+            if !strings.has_suffix(file, ".desktop") || maps.has(seen, file) { continue }
+            seen[file] = true
+            let entry = read_entry("${folder}/applications/${file}")
+            if !shown(entry) { continue }
+            let text = fn(key) { maps.get(entry, "${key}[${language}]", maps.get(entry, key, "")) }
+            let kind = text("GenericName")
+            let comment = text("Comment")
+            apps = arrays.append(apps, App(file, text("Name"), if comment != "" { comment } else { kind },
+                fold(strings.join([entry.Name, kind, text("Keywords"), entry.Exec], " ")),
+                clean(entry.Exec), maps.get(entry, "Terminal", "") == "true", find_icon(maps.get(entry, "Icon", "")), maps.get(uses, file, 0)))
+        }
+    }
+    apps
+}
+
+// how well an app fits: smaller is better, 9 is not at all
+fn rank(app: App, query: string) -> int {
+    let name = fold(app.name)
+    if strings.has_prefix(name, query) { 0 }
+    else if strings.contains(" " + name, " " + query) { 1 }
+    else if strings.contains(name, query) { 2 }
+    else if arrays.all(strings.split(query, " "), fn(w) { strings.contains(name + " " + app.words, w) }) { 3 }
+    else { 9 }
+}
+
+fn search(s: State) -> State {
+    let query = fold(strings.trim(s.query))
+    let mut next = s
+    next.found = arrays.sort_by(arrays.filter(s.apps, fn(a) { rank(a, query) < 9 }), fn(a) { [rank(a, query), -a.uses, fold(a.name)] })
+    select(next, 0)
+}
+
+fn select(s: State, i: int) -> State {
+    let mut next = s
+    next.selected = if i < 0 { 0 } else if i >= len(s.found) { len(s.found) - 1 } else { i }
+    unui.scroll_to(win, "#found", next.selected)
+    next
+}
+
+fn launch(s: State, i: int) -> State {
+    if i < 0 || i >= len(s.found) { return s }
+    let app = s.found[i]
+    let mut counts = {}
+    for a in s.apps { if a.uses > 0 { counts[a.id] = a.uses } }
+    counts[app.id] = app.uses + 1
+    try_write_file(counts_file, json.stringify(counts))
+
+    let terminal = env("TERMINAL", "xdg-terminal-exec")
+    let command = if app.terminal { "${terminal} ${app.command}" } else { app.command }
+    // setsid lets the app live on when this window is gone
+    process.try_run("setsid", "-f", "sh", "-c", "exec >/dev/null 2>&1 </dev/null; cd; ${command}")
+    os.exit(0)
+    s
+}
+fn start(s: State) -> State { launch(s, s.selected) }
+fn quit(s: State) -> State {
+    os.exit(0)
+    s
+}
+
+let win = unui.window("Launcher", 560, 420, {"frame": false, "resizable": false})
+unui.load_layout(win, "launcher.html")
+unui.load_style(win, "launcher.css")
+unui.run(win, search(State(load_apps(), [], "", 0)), {
+    "search": search, "select": select, "launch": launch, "start": start, "quit": quit, "first": fn(s) { strings.upper(strings.chars(s)[0]) }
+})

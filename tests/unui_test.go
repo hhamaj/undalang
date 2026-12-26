@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"undalang/compiler"
 	"undalang/runner"
@@ -182,6 +183,60 @@ func TestUIExamples(t *testing.T) {
 				t.Errorf("got %s%swant %s", out, errOut, want)
 			}
 		})
+	}
+}
+
+// the launcher reads .desktop files, finds by several words, counts what was
+// started and starts it so that it outlives the window
+func TestUILauncher(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	for name, text := range map[string]string{
+		"system/applications/a.desktop":      "[Desktop Entry]\nType=Application\nName=Hidden by the user's\nExec=false\n",
+		"system/applications/b.desktop":      "[Desktop Entry]\nType=Application\nName=Browser\nName[tr]=Tarayıcı\nExec=sh -c 'printf \"%%s\" \"b=1\" > " + started + "' %U\n[Desktop Action x]\nName=No\nExec=false\n",
+		"system/applications/c.desktop":      "[Desktop Entry]\nType=Application\nName=Not shown\nNoDisplay=true\nExec=false\n",
+		"system/applications/d.desktop":      "[Desktop Entry]\nType=Application\nName=Another desktop's\nOnlyShowIn=KDE;\nExec=false\n",
+		"system/applications/e.desktop":      "[Desktop Entry]\nType=Application\nName=İzle\nKeywords=film;video;\nExec=false\nIcon=player\n",
+		"system/icons/hicolor/48x48/apps/.x": "",
+		"user/applications/a.desktop":        "[Desktop Entry]\nType=Application\nName=Archiver\nExec=false\n",
+		"user/unda-launcher.json":            `{"e.desktop": 2}`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{"XDG_DATA_HOME": dir + "/user", "XDG_DATA_DIRS": dir + "/system:" + dir + "/none", "XDG_CURRENT_DESKTOP": "GNOME", "LANG": "tr_TR.UTF-8"} {
+		t.Setenv(k, v)
+	}
+	examples, _ := filepath.Abs("../examples/unui")
+	src, err := os.ReadFile(filepath.Join(examples, "launcher.unda"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// what's found is printed on every search
+	code := strings.NewReplacer(`"launcher.html"`, `"`+examples+`/launcher.html"`, `"launcher.css"`, `"`+examples+`/launcher.css"`,
+		"    select(next, 0)\n", "    println(arrays.map(next.found, fn(a) { a.name }))\n    select(next, 0)\n").Replace(string(src))
+	exe := buildUI(t, code)
+	out, errOut := runUI(exe, "type i; type z; key ctrl+Backspace; type video izle; key ctrl+Backspace; type tar; key Return")
+	want := "[İzle, Archiver, Tarayıcı]\n[İzle, Archiver, Tarayıcı]\n[İzle]\n[İzle, Archiver, Tarayıcı]\n[İzle]\n[İzle, Archiver, Tarayıcı]\n[Tarayıcı]\n"
+	if out != want || errOut != "" {
+		t.Errorf("got\n%s%swant\n%s", out, errOut, want)
+	}
+	for i := 0; ; i++ {
+		if got, _ := os.ReadFile(started); string(got) == "b=1" {
+			break
+		} else if i == 100 {
+			t.Fatalf("not started, got %q", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	counts, _ := os.ReadFile(filepath.Join(dir, "user/unda-launcher.json"))
+	if want := `{"b.desktop":1,"e.desktop":2}`; string(counts) != want {
+		t.Errorf("counts are %s, want %s", counts, want)
 	}
 }
 
@@ -402,6 +457,56 @@ unui.run(win, {"rows": arrays.range(0, 1000), "kind": args[2]}, {"fewer": fn(s) 
 			if rows == 0 || rows > 80 {
 				t.Errorf("%s, %s: %d rows built", kind, script, rows)
 			}
+		}
+	}
+}
+
+// scroll_to moves no further than it has to, also to a row that isn't built.
+// an input with autofocus gets the keys at once, and oninput sees the new text
+func TestUIScrollTo(t *testing.T) {
+	dir := t.TempDir()
+	css := filepath.Join(dir, "a.css")
+	if err := os.WriteFile(css, []byte("body { margin: 0 } input { display: block; box-sizing: border-box; height: 20px } #list { height: 100px; overflow: auto; border: 2px solid } #list div { height: 30px }"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	exe := buildUI(t, `import "unui" as unui
+import "arrays" as arrays
+import "process" as process
+let args = process.args()
+let win = unui.window("test", 200, 200, {"frame": false, "resizable": false})
+unui.load_layout(win, args[0])
+unui.load_style(win, args[1])
+fn go(s) {
+    match try_int(s.row) { ok(i) -> { unui.scroll_to(win, "#list", i) }, err(_) -> { if s.row != "" { unui.scroll_to(win, s.row, 0) } } }
+    s
+}
+unui.run(win, {"rows": arrays.range(0, 500), "row": ""}, {"go": go})
+`)
+	for _, virtual := range []string{"", " u-virtual"} {
+		html := filepath.Join(dir, "a.html")
+		if err := os.WriteFile(html, []byte(`<input u-model="row" oninput="go" autofocus><div id="list"><div u-for="i in rows" id="r${i}"`+virtual+`></div></div>`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		// 2 is cut off at the bottom, then 1 is in view already, 40 is below, 39 in view, 4 above
+		for script, want := range map[string]string{
+			"dump":                                "r0 2.00 22.00",
+			"type 3; dump":                        "r3 2.00 92.00",
+			"type 3; key Backspace; type 1; dump": "r3 2.00 92.00",
+			"type 40; dump":                       "r40 2.00 92.00",
+			"type 40; key Backspace; dump":        "r4 2.00 22.00",
+			"type 499; dump":                      "r499 2.00 92.00",
+			"type 500; dump":                      "r0 2.00 22.00",
+		} {
+			out, errOut := runUI(exe, script, html, css)
+			if !strings.Contains(out, "div#"+want+" ") || errOut != "" {
+				t.Errorf("%s:%s: no %s in\n%.600s%s", script, virtual, want, out, errOut)
+			}
+		}
+		if _, errOut := runUI(exe, "type #none", html, css); !strings.HasSuffix(errOut, "unui.scroll_to: nothing matches #none\n") {
+			t.Errorf("got %s", errOut)
+		}
+		if _, errOut := runUI(exe, "type input", html, css); !strings.HasSuffix(errOut, "unui.scroll_to: there's no u-for directly in input\n") {
+			t.Errorf("got %s", errOut)
 		}
 	}
 }

@@ -150,11 +150,12 @@ unui.run(win, State(0), {"add": add})
 ./unda run --native examples/unui/menu.unda              # menus, dialogs, shortcuts
 ./unda run --native examples/unui/photos.unda [folder]   # images, a folder read in the background
 ./unda run --native examples/unui/background.unda        # long work while the window answers
+./unda run --native examples/unui/launcher.unda          # starts the apps installed on this machine
 ```
 
 While the program runs, saving the HTML or CSS file updates the window and keeps the state. A mistake shows its position (`counter.css:10:3: colr is not supported, did you mean "color"?`) and the old screen stays.
 
-- Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms, `onkeydown.escape="close"` for keys. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
+- Templates: `${...}` in text and attributes, `u-for="t in todos"` or `u-for="i, t in todos"`, `u-key`, `u-if`, `u-else-if`, `u-else`, `u-model` on inputs, `onclick="add"`, `onclick="remove(t.id)"` (called as `remove(state, id)`), `onsubmit` on forms, `oninput="search"` after typing changed a `u-model`, `autofocus`, `onkeydown.escape="close"` for keys. Expressions are Unda and see the state's fields and the functions given to `unui.run`.
 - Keys: `onkeydown.escape`, `onkeydown.ctrl.s`, with the names from Vue (`enter`, `esc`, `tab`, `space`, `delete` for both Delete and Backspace, `up`, `down`, `left`, `right`, `page-up`, `f5`), letters, digits and signs as themselves (`onkeydown.ctrl.ş`, `onkeydown.?`), `slash`, `period` and `equal`, and the modifiers `ctrl`, `shift`, `alt` and `meta`, which have to match exactly. A sign counts however the keyboard layout types it, with shift or without. Like in a browser, an element only gets keys while the focus is on it or on something inside it. `onkeydown.escape.window="close"` gets them wherever the focus is, which is what menus, dialogs and shortcuts need. One press runs one handler: the closest around the focus, or else the last `.window` one in the layout. The key still does what it normally does, `.prevent` stops that (`onkeydown.enter.prevent="send"`).
 - Long lists: with `u-virtual` next to `u-for` only the rows in view are built, so 100,000 rows cost as much as the 20 on screen. The rows have to be as high as each other and below each other: blocks, a flex column, or a flex row that wraps, like a photo grid. Rows out of view don't exist, their `.window` keys and `Tab` stops included.
 - Images: `<img src="${t.cover}" alt="">` shows PNG and JPEG files, `src` is a path from the HTML file's directory or an absolute one. They are decoded on another thread and kept at the size they're shown in, so big photos in small boxes are cheap. A file that can't be shown prints why to stderr and leaves the `alt` text.
@@ -169,6 +170,8 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
   ```
 
   Background work shares nothing with the window: it gets copies of its argument and of the variables it uses, and changes to those stay in the background. It can't use the `unui` functions. Closing the window doesn't wait for it.
+- `unui.scroll_to(win, "#songs", i)` in a handler scrolls the element just far enough to see row `i` of the `u-for` in it, for example the row the arrow keys selected.
+- `unui.window(title, width, height, {"frame": false, "resizable": false})` leaves out the title bar and keeps the size, both are `true` otherwise.
 - `unui.run` returns the last state once the window closes.
 
 Not there yet: other image formats, images in backgrounds, `vertical-align`, grid, `position: sticky`, `z-index` on inline elements, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.
@@ -645,7 +648,7 @@ Standard modules:
 - `process`: `args` (the program's arguments), `env`, `run`, `try_run`
 - `mem`: `alloc`, `free`, `size`, `get_`/`set_` for `i8`…`u64`, `f32`, `f64`, `cstring`
 - `bits`: `and`, `or`, `xor`, `not`, `shl`, `shr` (keeps the sign), `ushr` (fills with zeros), `count` (set bits), all on the 64 bits of an int
-- `unui`: `window`, `load_layout`, `load_style`, `run`, `start`, see [Desktop apps](#desktop-apps) (native only)
+- `unui`: `window`, `load_layout`, `load_style`, `run`, `start`, `scroll_to`, see [Desktop apps](#desktop-apps) (native only)
 - `os`: `exit`, `exists`, `is_dir`, `list_dir`, `mkdir`, `remove`, `cwd`, `getpid`, plus `try_list_dir`, `try_mkdir` and `try_remove`
 - `shell`: `run`, `try_run`
 
