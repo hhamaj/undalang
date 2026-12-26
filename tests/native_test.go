@@ -148,6 +148,27 @@ println(9223372036854775807 + 1, 3 * -4)
 println("a" + "b", "x" == "x", "x" != "y", nil == nil, true == !false)
 println(1 / 3.0, 2.0 / 3.0, 0.000001, 0.0001)
 `,
+	"closures_in_loops_of_functions": `fn last(xs) {
+    let mut out = 0
+    for x in xs {
+        if x == 2 { continue }
+        let add = fn(k) { k + x + len(xs) }
+        out = add(out)
+    }
+    out
+}
+println(last([1, 2, 3]))
+fn first(xs, wanted) {
+    let mut i = 0
+    while i < len(xs) {
+        let is_it = fn(v) { v == wanted && i < 9 }
+        if is_it(xs[i]) { return i }
+        i = i + 1
+    }
+    -1
+}
+println(first([5, 6, 7], 7), first([5, 6, 7], 8))
+`,
 	"closures": `fn make_counter() {
     let mut count = 0
     return fn() {

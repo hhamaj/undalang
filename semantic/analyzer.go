@@ -641,7 +641,7 @@ func (c *checker) loopScope(loop ast.Statement, body *ast.BlockStatement, sc *sc
 		return newScope(sc, sc.fn)
 	}
 	frame := c.newFunc(nil, sc.fn)
-	frame.HeapFrame = true
+	frame.markHeap()
 	c.mod.LoopFrames[loop] = frame
 	return newScope(sc, frame)
 }
