@@ -1,0 +1,16 @@
+// selecting, copying and undo. try it with the mouse and the keyboard
+import "unui" as unui
+import "arrays" as arrays
+import "strings" as strings
+
+struct State { from: string, to: string, rows: array[int] }
+
+fn upper(s: State) -> State { State(strings.upper(s.from), s.to, s.rows) }
+fn clear(s: State) -> State { State(s.from, "", s.rows) }
+
+let win = unui.window("Select", 720, 560)
+unui.load_layout(win, "select.html")
+unui.load_style(win, "select.css")
+unui.run(win, State("Double click a word, don't stop at 3.14", "", arrays.range(1, 10001)), {
+    "upper": upper, "clear": clear
+})

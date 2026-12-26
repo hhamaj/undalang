@@ -1,0 +1,21 @@
+<div class="side">
+  <h3>Text</h3>
+  <p>Drag over this paragraph, double click a <strong>word</strong> or click three times for all of it. Shift and a click extend the selection. Ctrl+C copies, Ctrl+A takes the whole page.</p>
+  <p class="none">This one has user-select: none, so it stays out of every selection.</p>
+
+  <h3>Inputs</h3>
+  <input u-model="from">
+  <p>Shift, Ctrl and the arrows select. Ctrl+Z takes a step back, Ctrl+Shift+Z goes forward again.</p>
+  <input u-model="to" placeholder="Paste here: Ctrl+V or the middle button">
+  <div class="row">
+    <button onclick="upper">Upper case the first</button>
+    <button onclick="clear">Clear the second</button>
+  </div>
+  <p>${len(to)} characters in the second one</p>
+</div>
+
+<div class="side">
+  <h3>10,000 rows</h3>
+  <p>Start in a row, hold the mouse at the lower edge or below the window, and the list scrolls along. Then copy.</p>
+  <div id="rows"><div u-for="i in rows" u-virtual>Row ${i} of the list</div></div>
+</div>

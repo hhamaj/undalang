@@ -987,6 +987,10 @@ typedef struct UiKeep {
     bool warned;
 } UiKeep;
 
+/* an end of a selection outside of inputs. key is the text node or UI_START or
+ * UI_END, list and row are where to find it while u-virtual doesn't build it */
+typedef struct { uint64_t key; int at; uint64_t list; int row; } UiEnd;
+
 /* the rows of one u-for */
 typedef struct UiList {
     struct UiList *next;
@@ -1017,11 +1021,12 @@ typedef struct {
     bool again; /* one of them needs other rows than it has */
     uint64_t dragged; /* the element whose scroll bar the mouse holds, drag_at from the top of its thumb */
     float drag_at;
-    /* the ends of the text selected outside of inputs, where the mouse went
-     * down and where it is now. key is the text node or UI_START or UI_END, list
-     * and row are where to find it while u-virtual doesn't build it.
-     * selecting: 1 while the mouse is down, 2 in an input, 3 after a double click */
-    struct { uint64_t key; int at; uint64_t list; int row; } sel[2];
+    /* the text selected outside of inputs, from where the mouse went down to
+     * where it is now. selecting: 1 while it's down, 2 in an input. grain: 1 by
+     * character, 2 by word after a double click, 3 by paragraph after a triple
+     * one, pressed is the word or paragraph that started it */
+    UiEnd sel[2], pressed[2];
+    int grain;
     int selecting;
     uint64_t select_box; /* what scrolls when the mouse leaves it */
     double select_tick;
@@ -1036,7 +1041,7 @@ typedef struct {
     bool edited; /* the text in the focused input was typed, so the caret is right */
     bool lifted; /* some element is painted out of order, see ui_lift */
     int running; /* background jobs whose result isn't in yet */
-    bool dirty, quit, moved;
+    bool dirty, undrawn, quit, moved;
     int cursor;
     SDL_Cursor *cursors[3];
     /* the quads waiting to be drawn */
@@ -3065,10 +3070,11 @@ static int ui_word_right(const char *s, int len, int at) {
     return at < len ? ui_segment(s, len, at) : len;
 }
 
-/* the word a double click at an offset selects */
-static void ui_word_at(const char *s, int at, int *from, int *to) {
+/* the word at an offset. a double click right behind a word means that word,
+ * Chromium takes the space there */
+static void ui_word_at(const char *s, int at, bool press, int *from, int *to) {
     int len = (int)strlen(s);
-    if (at > 0 && (at >= len || ui_space(s[at]))) at--;
+    if (at > 0 && (at >= len || (press && ui_space(s[at])))) at--;
     for (*from = *to = 0; *to < len && *to <= at;) { *from = *to; *to = ui_segment(s, len, *from); }
 }
 
@@ -3106,33 +3112,137 @@ static UiKeep *ui_selected(const UiEl *e, int *from, int *to) {
 /* the alt text of an image has no key, it stands in for a picture */
 static bool ui_selectable(const UiItem *it) { return it->kind == I_WORD && it->el->key && it->el->st.select != K_NONE; }
 
-typedef struct { const UiItem *it; float x, dx, dy; } UiNear; /* x is where the word starts in the window */
+/* a place for the caret: an offset in a text node, or some element without text.
+ * wrapped: after the last word of a line that goes on in the next one.
+ * instead: the mouse is on something that can't be selected.
+ * input: it's right above an input, a selection that starts there would stay in it */
+typedef struct { const UiEl *el; int at; bool wrapped, instead, input; } UiSpot;
 
-/* finds the word closest to a window position, first by line */
-static void ui_near(UiEl *e, float x, float y, UiNear *n) {
+static UiSpot ui_spot(const UiEl *e, float x, float y);
+
+static UiSpot ui_item_spot(const UiItem *it, float x, float y, float left) {
+    if (it->kind != I_WORD) return ui_spot(it->el, x, y);
+    return (UiSpot){it->el, (int)(it->s - it->el->text) + ui_offset(&it->el->st, it->s, it->n, x - left), false};
+}
+
+/* the place in one line of e, the items from i to end. side: -1 its start, 1 its end, 0 by x */
+static UiSpot ui_line_spot(const UiEl *e, int i, int end, float x, float y, int side) {
+    const UiItem *before = NULL;
+    float gap = 0;
+    for (int k = i; k < end; k++) {
+        const UiItem *it = &e->items[k];
+        gap += it->space;
+        if (it->kind != I_WORD && it->kind != I_ATOM) continue;
+        float left = e->ax + it->x;
+        if (side < 0) return ui_item_spot(it, left, y, left);
+        if (side == 0 && x < left) {
+            /* the first half of a space belongs to the word before it */
+            bool half = before && before->kind == I_WORD && gap > 0 && x - (e->ax + before->x + before->w) < gap / 2;
+            return half ? ui_item_spot(before, left, y, left - before->w - gap) : ui_item_spot(it, left, y, left);
+        }
+        if (side == 0 && x < left + it->w) return ui_item_spot(it, x, y, left);
+        before = it;
+        gap = 0;
+    }
+    float left = e->ax + before->x;
+    UiSpot spot = ui_item_spot(before, left + before->w, y, left);
+    if (before->kind == I_WORD) spot.at = (int)(before->s - before->el->text) + before->n;
+    spot.wrapped = end < e->nitems && e->items[end - 1].kind != I_BREAK;
+    return spot;
+}
+
+/* where a click at a window position in the block e puts the caret. this goes
+ * the way Chromium goes (PhysicalBoxFragment::PositionForPoint): the space
+ * above a block belongs to that block, and next to flex items the closest one
+ * counts */
+static UiSpot ui_spot(const UiEl *e, float x, float y) {
+    if (!e->lines) {
+        const UiEl *best = NULL;
+        float least = INFINITY;
+        for (const UiEl *c = e->first; c; c = c->next) {
+            if (c->st.display == K_NONE || c->rows || ui_out(c) || c->h <= 0) continue;
+            if (e->st.display != K_FLEX) { best = c; if (y < roundf(c->ay + c->h)) break; continue; }
+            float dx = c->ax > x ? c->ax - x : fmaxf(0, x + 1 - c->ax - c->w), dy = c->ay > y ? c->ay - y : fmaxf(0, y + 1 - c->ay - c->h);
+            if (dx * dx + dy * dy < least) { least = dx * dx + dy * dy; best = c; }
+        }
+        return best ? ui_spot(best, x, y) : (UiSpot){e, 0, false};
+    }
+    float oy = e->ay - ui_scroll(e);
+    int from = -1, to = 0;
+    for (int i = 0, end; i < e->nitems; i = end) {
+        /* one line: up to a break or an item with another baseline */
+        bool any = false;
+        const UiItem *first = NULL;
+        for (end = i; end < e->nitems; end++) {
+            const UiItem *it = &e->items[end];
+            if (it->kind == I_BREAK) { end++; break; }
+            if (it->kind == I_OUT) continue;
+            if (first && it->y != first->y) break;
+            if (!first) first = it;
+            any |= it->kind == I_WORD || it->kind == I_ATOM;
+        }
+        if (!any) continue;
+        if (y < oy + first->y - first->above && from < 0) return ui_line_spot(e, i, end, x, y, -1);
+        from = i;
+        to = end;
+        if (y < oy + first->y + first->below) return ui_line_spot(e, i, end, x, y, 0);
+    }
+    return from < 0 ? (UiSpot){e, 0, false} : ui_line_spot(e, from, to, x, y, 1);
+}
+
+/* the last word before an element and the first one after it */
+typedef struct { bool seen; const UiItem *before, *after; } UiAround;
+
+static void ui_around(const UiEl *e, const UiEl *target, UiAround *a) {
     if (e->st.display == K_NONE) return;
-    if (!e->lines) { for (UiEl *c = e->first; c; c = c->next) ui_near(c, x, y, n); return; }
-    SDL_Rect clip = ui_visible(e), in = ui_inside(e);
-    if (e->parent && e->st.oy != K_VISIBLE && !SDL_GetRectIntersection(&clip, &in, &clip)) clip.h = 0;
-    float oy = e->ay - ui_scroll(e), top = (float)clip.y / ui->scale, bottom = (float)(clip.y + clip.h) / ui->scale;
+    if (e == target) a->seen = true;
+    if (!e->lines) { for (const UiEl *c = e->first; c; c = c->next) ui_around(c, target, a); return; }
     for (int i = 0; i < e->nitems; i++) {
         const UiItem *it = &e->items[i];
-        if (it->kind == I_ATOM || it->kind == I_OUT) ui_near(it->el, x, y, n);
-        float from = oy + it->y - it->above, to = oy + it->y + it->below, left = e->ax + it->x;
-        if (!ui_selectable(it) || to <= top || from >= bottom) continue;
-        float dy = y < from ? from - y : y >= to ? y - to : 0, dx = x < left ? left - x : x > left + it->w ? x - left - it->w : 0;
-        if (!n->it || dy < n->dy || (dy == n->dy && dx < n->dx)) *n = (UiNear){it, left, dx, dy};
+        if (it->kind == I_ATOM || it->kind == I_OUT) ui_around(it->el, target, a);
+        if (it->kind == I_WORD && it->el == target) { a->seen = true; continue; }
+        if (!ui_selectable(it)) continue;
+        if (!a->seen) a->before = it;
+        else if (!a->after) a->after = it;
     }
 }
 
-/* the word the mouse means: the closest one in the smallest element around it
- * that has any */
-static UiNear ui_near_mouse(void) {
+static const UiEl *ui_block(const UiEl *e) {
+    while (e->parent && (!e->tag || e->st.display == K_INLINE) && !e->nitems) e = e->parent;
+    return e;
+}
+
+static bool ui_inside_of(const UiItem *it, const UiEl *block) {
+    const UiEl *e = it ? it->el : NULL;
+    while (e && e != block) e = e->parent;
+    return e;
+}
+
+/* the place the mouse means. what can't be selected stands for the text after it */
+static bool ui_mouse_spot(UiSpot *spot) {
     float x = fmaxf(0, fminf(ui->vw - 1, ui->mx)), y = fmaxf(0, fminf(ui->vh - 1, ui->my));
-    UiNear n = {0};
-    UiEl *e = ui_hit(ui->root, x, y);
-    for (e = e ? e : ui->root; e && !n.it; e = e->parent) ui_near(e, x, y, &n);
-    return n;
+    const UiEl *e = ui_hit(ui->root, x, y);
+    *spot = ui_spot(ui_block(e ? e : ui->root), x, y);
+    if (!spot->el->tag && spot->el->text && spot->el->key && spot->el->st.select != K_NONE) return true;
+    bool input = ui_is(spot->el, "input") && y < spot->el->ay;
+    UiAround a = {0};
+    ui_around(ui->root, spot->el, &a);
+    const UiEl *block = ui_block(spot->el);
+    bool back = a.before && (!a.after || (!ui_inside_of(a.after, block) && ui_inside_of(a.before, block)));
+    const UiItem *it = back ? a.before : a.after;
+    if (it) *spot = (UiSpot){it->el, (int)(it->s - it->el->text) + (back ? it->n : 0), false, e && (e->st.select == K_NONE || ui_is(e, "input") || ui_is(e, "button")), input};
+    return it;
+}
+
+/* whether there's text to select right under the mouse */
+static bool ui_over_text(const UiEl *e) {
+    e = ui_block(e);
+    for (int i = 0; i < e->nitems; i++) {
+        const UiItem *it = &e->items[i];
+        float left = e->ax + it->x, base = e->ay - ui_scroll(e) + it->y;
+        if (ui_selectable(it) && ui->mx >= left - it->space && ui->mx < left + it->w && ui->my >= base - it->above && ui->my < base + it->below) return true;
+    }
+    return false;
 }
 
 /* the first and the last word in e */
@@ -3148,21 +3258,11 @@ static void ui_ends(const UiEl *e, const UiItem *ends[2]) {
     }
 }
 
-static void ui_select_block(const UiEl *e) {
-    const UiItem *ends[2] = {0};
-    ui_ends(e, ends);
-    for (int i = 0; i < 2 && ends[0]; i++) {
-        ui->sel[i].key = ends[i]->el->key;
-        ui->sel[i].at = (int)(ends[i]->s - ends[i]->el->text) + (i ? ends[i]->n : 0);
-    }
-    ui->dirty = true;
-}
-
 #define UI_START 1 /* before all text and after it, for Ctrl+A. no text node has these keys */
 #define UI_END 2
 
 /* missing: some of the selected rows aren't built */
-typedef struct { int ends, lines; bool passed[2], space, missing; USb *out; } UiMark;
+typedef struct { int ends, lines; bool passed[2], space, missing, begun; USb *out; } UiMark;
 
 /* marks the selected words in document order. with out it collects them too,
  * elements that aren't inline start and end a line there */
@@ -3197,12 +3297,13 @@ static void ui_mark(UiEl *e, UiMark *m, bool inside_line) {
         it->a = on ? from : 0;
         it->b = on ? to : 0;
         it->more = m->ends == 1;
-        if (it->a >= it->b) continue;
+        if (!on) continue;
         if (m->out) {
-            if (m->out->len) while (m->lines > 0) { sb_putc(m->out, '\n'); m->lines--; m->space = false; }
-            if (m->out->len && m->space) sb_putc(m->out, ' ');
+            if (m->begun) while (m->lines > 0) { sb_putc(m->out, '\n'); m->lines--; m->space = false; }
+            if (m->begun && m->space) sb_putc(m->out, ' ');
             sb_putn(m->out, it->s + it->a, (size_t)(it->b - it->a));
         }
+        m->begun = true;
         m->lines = 0;
         m->space = false;
     }
@@ -3219,19 +3320,33 @@ static const UiEl *ui_text_node(const UiEl *e, uint64_t key) {
 
 /* remembers which row of a u-virtual list an end is in
  * shortcut: only the closest list, one inside another loses the end when both scroll away */
-static void ui_find_row(int end, const UiEl *text) {
-    ui->sel[end].list = 0;
+static void ui_find_row(UiEnd *end, const UiEl *text) {
+    end->list = 0;
     for (const UiEl *e = text; e; e = e->parent)
         for (const UiList *l = ui->lists; l; l = l->next) {
             if (!l->keep || l->parent != e->parent) continue;
             int i = l->from;
             for (const UiEl *row = l->first; row && i < l->to; row = row->next, i++) {
                 if (row != e) continue;
-                ui->sel[end].list = l->keep->key;
-                ui->sel[end].row = i;
+                end->list = l->keep->key;
+                end->row = i;
                 return;
             }
         }
+}
+
+static bool ui_end_in(const UiEl *e, const UiEnd *end) {
+    if (e->rows) return end->list == e->rows->key && end->row >= e->row && end->row < e->row + e->nrows;
+    return !e->tag && e->text && e->key == end->key;
+}
+
+/* which of two ends comes first in the document, 0 when neither is there */
+static int ui_first_end(const UiEl *e, const UiEnd *a, const UiEnd *b) {
+    bool in_a = ui_end_in(e, a), in_b = ui_end_in(e, b);
+    if (in_a && in_b) return (e->rows && a->row != b->row ? a->row < b->row : a->at <= b->at) ? 1 : 2;
+    if (in_a || in_b) return in_a ? 1 : 2;
+    for (const UiEl *c = e->first; c; c = c->next) { int first = ui_first_end(c, a, b); if (first) return first; }
+    return 0;
 }
 
 static bool ui_mark_selection(USb *out) {
@@ -3240,7 +3355,7 @@ static bool ui_mark_selection(USb *out) {
         if (ui->sel[k].key == UI_START) { m.passed[k] = true; m.ends++; }
         const UiEl *e = ui_text_node(ui->root, ui->sel[k].key);
         if (!e) continue;
-        ui_find_row(k, e);
+        ui_find_row(&ui->sel[k], e);
         int len = (int)strlen(e->text);
         while (len > 0 && ui_space(e->text[len - 1])) len--;
         if (ui->sel[k].at > len) ui->sel[k].at = len;
@@ -3284,19 +3399,67 @@ static void ui_copy_primary(void) {
     free(text);
 }
 
-/* follows the mouse with the end of the selection */
+/* the character, word or paragraph the mouse is at. false when there's no text */
+static bool ui_at_mouse(int grain, bool press, UiEnd ends[2]) {
+    UiSpot spot;
+    if (!ui_mouse_spot(&spot)) return false;
+    if (spot.instead && !press) grain = 1;
+    if (spot.input && press && grain == 1) return false;
+    const UiEl *from = spot.el, *to = spot.el;
+    int a = spot.at, b = spot.at, len = (int)strlen(from->text);
+    while (len > 0 && ui_space(from->text[len - 1])) len--;
+    if (grain == 2) {
+        UiAround around = {0};
+        ui_around(ui->root, from, &around);
+        bool goes_on = ui_inside_of(around.after, ui_block(from));
+        /* after the last word of a paragraph comes the line break, but at the very end it's that word */
+        if (spot.at < len || !around.after || spot.wrapped) ui_word_at(from->text, spot.at - (spot.wrapped && spot.at > 0), press, &a, &b);
+        if ((b > len && goes_on) || (!press && spot.at >= len && around.after && !spot.wrapped)) { to = around.after->el; b = (int)(around.after->s - to->text); }
+    } else if (grain == 3) {
+        const UiItem *words[2] = {0};
+        ui_ends(ui_block(from), words);
+        from = words[0]->el;
+        to = words[1]->el;
+        a = (int)(words[0]->s - from->text);
+        b = (int)(words[1]->s - to->text) + words[1]->n;
+    }
+    ends[0] = (UiEnd){.key = from->key, .at = a};
+    ends[1] = (UiEnd){.key = to->key, .at = b};
+    ui_find_row(&ends[0], from);
+    ui_find_row(&ends[1], to);
+    return true;
+}
+
+/* where the mouse is in an input's text. above the line is its start, below it its end */
+static int ui_input_offset(const UiEl *e, const UiKeep *k) {
+    int len = (int)strlen(e->value);
+    if (ui->my < e->ay + e->st.bw[0] + e->pad[0]) return 0;
+    if (ui->my >= e->ay + e->h - e->st.bw[2] - e->pad[2]) return len;
+    return ui_offset(&e->st, e->value, len, ui->mx - e->ax - e->pad[3] - e->st.bw[3] + k->shift);
+}
+
+/* follows the mouse with the end of the selection, by the grain it started with */
 static void ui_select_to_mouse(void) {
     if (ui->selecting == 2) {
         UiEl *e = ui_find(ui->root, ui->focus);
         if (!e || !ui_is(e, "input")) return;
         UiKeep *k = ui_keep(e->key, true);
-        k->caret = ui_offset(&e->st, e->value, (int)strlen(e->value), ui->mx - e->ax - e->pad[3] - e->st.bw[3] + k->shift);
-    } else {
-        UiNear n = ui_near_mouse();
-        if (!n.it) return;
-        ui->sel[1].key = n.it->el->key;
-        ui->sel[1].at = (int)(n.it->s - n.it->el->text) + ui_offset(&n.it->el->st, n.it->s, n.it->n, ui->mx - n.x);
+        int len = (int)strlen(e->value), at = ui_input_offset(e, k), from = at, to = at;
+        if (ui->grain == 2) ui_word_at(e->value, at, false, &from, &to);
+        if (ui->grain == 3) { from = 0; to = len; }
+        bool back = ui->grain > 1 && from < ui->pressed[0].at;
+        if (ui->grain > 1) k->anchor = ui->pressed[back].at;
+        k->caret = back ? from : ui->grain > 1 && to < ui->pressed[1].at ? ui->pressed[1].at : to;
+        ui->dirty = true;
+        return;
     }
+    UiEnd at[2];
+    if (!ui_at_mouse(ui->grain, false, at)) return;
+    if (ui->grain > 1) {
+        bool back = ui_first_end(ui->root, &at[0], &ui->pressed[0]) == 1;
+        ui->sel[0] = ui->pressed[back];
+        ui->sel[1] = back ? at[0] : ui_first_end(ui->root, &at[1], &ui->pressed[1]) == 1 ? ui->pressed[1] : at[1];
+    } else ui->sel[1] = at[1];
     ui->dirty = true;
 }
 
@@ -3324,33 +3487,30 @@ static void ui_select_scroll(void) {
 /* the mouse went down on e, which has the focus if it's an input */
 static void ui_select_start(UiEl *e, int clicks, bool extend) {
     ui->selecting = 0;
+    ui->grain = extend || clicks < 2 ? 1 : clicks == 2 ? 2 : 3;
     if (e && ui_is(e, "input") && ui->focus == e->key) {
-        ui->selecting = 2;
-        ui_select_to_mouse();
         UiKeep *k = ui_keep(e->key, true);
+        int len = (int)strlen(e->value), at = ui_input_offset(e, k);
         k->last = E_OTHER;
-        if (!extend) k->anchor = k->caret;
-        if (clicks == 2) ui_word_at(e->value, k->caret, &k->anchor, &k->caret);
-        if (clicks > 2) { k->anchor = 0; k->caret = (int)strlen(e->value); }
+        k->caret = at;
+        if (!extend) k->anchor = at;
+        if (ui->grain == 2) ui_word_at(e->value, at, true, &k->anchor, &k->caret);
+        if (ui->grain == 3) { k->anchor = 0; k->caret = len; }
+        ui->pressed[0].at = k->anchor;
+        ui->pressed[1].at = k->caret;
         ui->sel[0].key = ui->sel[1].key = 0;
+        ui->selecting = 2;
     } else {
         for (UiEl *p = e; p; p = p->parent) if (ui_is(p, "input") || ui_is(p, "button")) return;
         if (e && e->st.select == K_NONE) return;
+        if (!ui_at_mouse(ui->grain, true, ui->pressed)) return;
+        if (!extend || !ui->sel[0].key) ui->sel[0] = ui->pressed[0];
+        ui->sel[1] = ui->pressed[1];
         ui->selecting = 1;
         UiEl *box = e ? ui_scrolls(e) ? e : ui_scroller(e) : NULL;
         ui->select_box = box ? box->key : ui->root->key;
-        extend = extend && ui->sel[0].key;
-        ui_select_to_mouse();
-        if (!extend) ui->sel[0] = ui->sel[1];
-        UiNear n = ui_near_mouse();
-        if (n.it && clicks == 2) ui_word_at(n.it->el->text, ui->sel[1].at, &ui->sel[0].at, &ui->sel[1].at);
-        if (n.it && clicks > 2) {
-            e = n.it->el;
-            while (e->parent && !e->nitems) e = e->parent;
-            ui_select_block(e);
-        }
     }
-    if (clicks > 1) ui->selecting = 3; /* shortcut: dragging on doesn't select word by word */
+    ui->dirty = true;
 }
 
 /* what Chromium puts behind selected text */
@@ -3483,7 +3643,9 @@ static UiEl *ui_hit_layers(const UiLayers *l, bool below, float x, float y) {
 
 /* the deepest element of e's flow at a window position */
 static UiEl *ui_hit_flow(UiEl *e, float x, float y, const UiLayers *layers) {
-    bool in = x >= e->ax && x < e->ax + e->w && y >= e->ay && y < e->ay + e->h;
+    /* a pixel that's only partly in it counts too, like in Chromium */
+    float px = floorf(x * ui->scale), py = floorf(y * ui->scale);
+    bool in = px + 1 > e->ax * ui->scale && px < (e->ax + e->w) * ui->scale && py + 1 > e->ay * ui->scale && py < (e->ay + e->h) * ui->scale;
     if (e->parent && e->st.oy != K_VISIBLE && !in) return NULL;
     if (e->lines) {
         float oy = e->ay - ui_scroll(e);
@@ -3704,6 +3866,7 @@ static void ui_rebuild(void) {
 static void ui_draw(void) {
     double t0 = ui_now();
     ui_drawn++;
+    ui->undrawn = false;
     ui_pics_take();
     SDL_Rect all = {0, 0, (int)(ui->vw * ui->scale), (int)(ui->vh * ui->scale)};
     ui_place(ui->root, 0, 0);
@@ -3737,11 +3900,7 @@ static bool ui_hover(void) {
     while (e && !e->tag) e = e->parent;
     uint64_t key = e ? e->key : 0;
     int kw = e ? e->st.cursor : K_AUTO;
-    if (e && kw == K_AUTO) {
-        UiNear n = {0};
-        ui_near(e, ui->mx, ui->my, &n);
-        if (n.it && n.dx == 0 && n.dy == 0) kw = K_TEXT;
-    }
+    if (e && kw == K_AUTO && ui_over_text(e)) kw = K_TEXT;
     int c = kw == K_POINTER ? 1 : kw == K_TEXT ? 2 : 0;
     if (c != ui->cursor && ui->cursors[c]) { SDL_SetCursor(ui->cursors[c]); ui->cursor = c; }
     if (key == ui->hot) return false;
@@ -3749,7 +3908,8 @@ static bool ui_hover(void) {
     return true;
 }
 
-static void ui_frame(void) {
+/* brings the tree up to date with the state, without drawing it */
+static void ui_update(void) {
     ui_measure();
     ui_rebuild();
     for (int i = 0; i < 4 && ui->again; i++) ui_rebuild();
@@ -3759,10 +3919,15 @@ static void ui_frame(void) {
         /* what's under the mouse can only be known after layout */
         ui->moved = false;
         if (ui->selecting == 1) ui_select_to_mouse();
-        if (ui_hover()) ui_rebuild();
+        if (ui_hover()) { ui_rebuild(); ui_place(ui->root, 0, 0); }
     }
-    ui_draw();
     ui->dirty = false;
+    ui->undrawn = true;
+}
+
+static void ui_frame(void) {
+    ui_update();
+    ui_draw();
 }
 
 /* loading */
@@ -4105,7 +4270,7 @@ static void ui_event(const SDL_Event *ev) {
         ui->mx = ev->motion.x;
         ui->my = ev->motion.y;
         if (ui->dragged) ui_drag();
-        else if (ui->selecting == 1 || ui->selecting == 2) ui_select_to_mouse();
+        else if (ui->selecting) ui_select_to_mouse();
         else if (ui_hover()) ui->dirty = true;
         break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
@@ -4139,7 +4304,8 @@ static void ui_event(const SDL_Event *ev) {
             UiEl *under = e;
             while (e && !ui_focusable(e)) e = e->parent;
             ui_set_focus(e);
-            ui_select_start(e ? e : under, ev->button.clicks, SDL_GetModState() & SDL_KMOD_SHIFT);
+            /* the click after a triple click is a single one again */
+            ui_select_start(e ? e : under, ev->button.clicks ? (ev->button.clicks - 1) % 3 + 1 : 1, SDL_GetModState() & SDL_KMOD_SHIFT);
         } else {
             bool same = ui->active == ui->hot;
             ui->active = 0;
@@ -4466,15 +4632,24 @@ static void ui_loop(double ms) {
         SDL_Event ev;
         /* shortcut: checks the files ten times a second, use inotify if idle wakeups matter */
         bool idle = !SDL_WaitEventTimeout(&ev, ui->selecting || ui->outside ? 16 : 100);
-        if (!idle) {
-            do ui_event(&ev); while (!ui->dirty && SDL_PollEvent(&ev));
+        /* showing a frame can wait for the screen, 16 ms at 60 Hz, and a mouse
+         * moves up to a thousand times a second. so everything that's waiting is
+         * handled before the next frame, and of moves only the last one counts */
+        double start = ui_now();
+        for (bool more = !idle; more && !ui->quit; more = ui_now() - start < 8 && SDL_PollEvent(&ev)) {
+            SDL_Event next;
+            while (ev.type == SDL_EVENT_MOUSE_MOTION && SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1
+                   && next.type == SDL_EVENT_MOUSE_MOTION) SDL_PollEvent(&ev);
+            if (ui->dirty) ui_update();
+            ui_event(&ev);
         }
         if (ui->outside) ui_follow_outside();
-        if (ui->selecting == 1 || ui->selecting == 2) ui_select_scroll();
+        if (ui->selecting) ui_select_scroll();
         if (ui_pics_take()) ui->dirty = true;
         ui_results();
         ui_reload();
-        if (ui->dirty) ui_frame();
+        if (ui->dirty) ui_update();
+        if (ui->undrawn) ui_draw();
         ui_gc(idle);
     }
 }
@@ -4482,7 +4657,7 @@ static void ui_loop(double ms) {
 /*
  * UNDA_UI_SCRIPT drives a window without a person, for tests and benchmarks.
  * commands are separated by ; and the window closes at the end:
- *   click SEL, press X Y CLICKS [shift], mouse down|move|up|middle X Y, drag X1 Y1 X2 Y2, selection (prints it), type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
+ *   click SEL, press X Y CLICKS [shift], mouse down|move|up|middle X Y [CLICKS], moves X1 X2 Y (400 moves that wait in line like real ones, prints how many frames they took), drag X1 Y1 X2 Y2, selection (prints it), type TEXT, key [ctrl+][shift+][alt+][meta+]NAME, scroll SEL PX, wait MS, jobs (waits for
  *   background work), dump, shot FILE, bench N SEL
  */
 static UiEl *ui_query(UiEl *e, const UiCompound *sel) {
@@ -4587,12 +4762,26 @@ static void ui_script(char *text) {
         } else if (!strcmp(cmd, "mouse")) {
             char what[8] = "";
             float x = 0, y = 0;
-            sscanf(arg, "%7s %f %f", what, &x, &y);
+            int clicks = 1;
+            sscanf(arg, "%7s %f %f %d", what, &x, &y, &clicks);
             memset(&ev, 0, sizeof ev);
             ev.type = !strcmp(what, "move") ? SDL_EVENT_MOUSE_MOTION : !strcmp(what, "down") ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
-            if (*what == 'm' && what[1] == 'o') { ev.motion.x = x; ev.motion.y = y; }
-            else { ev.button.button = *what == 'm' ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT; ev.button.x = x; ev.button.y = y; }
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) { ev.motion.x = x; ev.motion.y = y; }
+            else { ev.button.button = *what == 'm' ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT; ev.button.clicks = (Uint8)clicks; ev.button.x = x; ev.button.y = y; }
             ui_event(&ev);
+        } else if (!strcmp(cmd, "moves")) {
+            float from = 0, to = 0, y = 0;
+            sscanf(arg, "%f %f %f", &from, &to, &y);
+            for (int i = 1; i <= 400; i++) {
+                memset(&ev, 0, sizeof ev);
+                ev.type = SDL_EVENT_MOUSE_MOTION;
+                ev.motion.x = from + (to - from) * (float)i / 400;
+                ev.motion.y = y;
+                SDL_PushEvent(&ev);
+            }
+            int before = ui_drawn;
+            ui_loop(50);
+            printf("%d\n", ui_drawn - before);
         } else if (!strcmp(cmd, "selection")) {
             char *text = ui_selection();
             printf("[%s]\n", text ? text : "");
@@ -4682,6 +4871,9 @@ U_BUILTIN_FN(uui_window) {
      */
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    /* what counts as a double click in Chromium, SDL allows 32 pixels in between */
+    SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_TIME, "500");
+    SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_RADIUS, "2");
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
     if (!SDL_Init(SDL_INIT_VIDEO)) u_panic("cannot open a window: %s", SDL_GetError());
     if (FT_Init_FreeType(&ui_ft) || !FcInit()) u_panic("cannot load fonts");

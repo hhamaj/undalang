@@ -150,6 +150,7 @@ unui.run(win, State(0), {"add": add})
 ./unda run --native examples/unui/menu.unda              # menus, dialogs, shortcuts
 ./unda run --native examples/unui/photos.unda [folder]   # images, a folder read in the background
 ./unda run --native examples/unui/background.unda        # long work while the window answers
+./unda run --native examples/unui/select.unda            # selecting, copying, undo
 ./unda run --native examples/unui/launcher.unda          # starts the apps installed on this machine
 ```
 

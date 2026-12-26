@@ -167,6 +167,7 @@ func TestUIExamples(t *testing.T) {
 		"menu":       "click #file; click #new; key Up; click li:last-child .more; key Escape; key Delete; key Return; key ?; key Escape",
 		"photos":     "jobs; click .grid img; key Right; key Space; key Left; key Escape; click #large; shot /dev/null",
 		"background": "click input; key Backspace; key Backspace; key Backspace; click #count; click #fail; click #click; jobs",
+		"select":     "press 40 263 3; mouse middle 300 363; click button; key ctrl+A",
 	} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile(filepath.Join(dir, name+".unda"))
@@ -180,6 +181,7 @@ func TestUIExamples(t *testing.T) {
 				"menu":       `last: deleted chapter 12.txt)`,
 				"photos":     `message: 2 photos, open: -1, size: large)`,
 				"background": `clicks: 1, running: 0, log: [`,
+				"select":     `State(from: DOUBLE CLICK A WORD, DON'T STOP AT 3.14, to: Double click a word, don't stop at 3.14, rows: [1, 2, `,
 			}[name]
 			if errOut != "" || !strings.Contains(out, want) {
 				t.Errorf("got %s%swant %s", out, errOut, want)
@@ -604,19 +606,24 @@ unui.run(win, {"v": "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "gone": false
 	}
 	if err := os.WriteFile(css, []byte(`body { margin: 0; line-height: 20px } p, ul { margin: 10px 0; padding: 0 } li { list-style: none }
 .f { display: flex; gap: 300px } button { display: block; padding: 0; border: 0; width: 100px; height: 20px; text-align: left }
-.n { user-select: none } #t { user-select: text } #n { display: flex; gap: 200px } input { display: block; box-sizing: border-box; width: 450px; border: 0; padding: 0; height: 20px }`), 0644); err != nil {
+.n { user-select: none } #t { user-select: text } #n { display: flex; gap: 200px } input { display: block; box-sizing: border-box; width: 450px; border: 0; padding: 0; height: 20px; margin-top: 5px }`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	// p 10-30, one 40, two 60, left and right 90, x 120, y 140, Btn 170, nosel 190, last 210, input 230
 	const line, all = "Hello big world, don't 3.14 stop", "Hello big world, don't 3.14 stop\n\none\ntwo\nleft\nright\nx\ny\n\nBtn\ninner\nlast"
 	const text, focus = "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "press 449 240 1; "
 	for script, want := range map[string]string{
-		"drag 1 20 490 20":                                  line,
-		"drag 490 20 1 20":                                  line,
-		"drag 1 20 490 65":                                  line + "\n\none\ntwo",
-		"drag 490 65 1 20":                                  line + "\n\none\ntwo",
-		"key ctrl+A":                                        all,
-		"press 1 20 2":                                      "Hello",
+		"drag 1 20 490 20":  line,
+		"drag 490 20 1 20":  line,
+		"drag 1 20 490 65":  line + "\n\none\ntwo",
+		"drag 490 65 1 20":  line + "\n\none\ntwo",
+		"key ctrl+A":        all,
+		"press 1 20 2":      "Hello",
+		"drag 1 232 490 20": "", // right above an input it's a selection in the input
+		"press 1 240 1; drag 1 20 490 220; key ctrl+A": all,
+		"drag 1 40 490 65; press 1 240 1; key ctrl+A":  text, // only the input that has the focus
+		"press 1 20 4":                                      "", // single, double, triple, single
+		"press 1 20 5":                                      "Hello",
 		"press 1 20 3":                                      line,
 		"key ctrl+A; press 1 20 1":                          "",
 		"key ctrl+A; press 1 200 1":                         all, // user-select: none leaves it alone
@@ -625,7 +632,8 @@ unui.run(win, {"v": "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "gone": false
 		"press 1 20 1; press 490 65 1 shift":                line + "\n\none\ntwo",
 		"drag 1 20 490 220; click button":                   "", // the end is gone
 		"drag 1 240 499 240":                                text,
-		"drag 1 240 499 20":                                 text,
+		"drag 1 240 499 20":                                 "", // above the line is its start, below it its end
+		"drag 1 240 1 260":                                  text,
 		"press 1 240 2":                                     "foo",
 		"press 1 240 3":                                     text,
 		"key Tab; key Tab":                                  text,
@@ -644,6 +652,30 @@ unui.run(win, {"v": "foo, bar baz_1 don't stop 3.14 a-b çay-ın", "gone": false
 		if out, errOut := runUI(exe, script+"; selection", html, css); out != "["+want+"]\n" || errOut != "" {
 			t.Errorf("%s:\ngot  %q %s\nwant %q", script, out, errOut, want)
 		}
+	}
+	// holding the button of a double or triple click goes on by word or paragraph
+	const hello, foo = "press 1 20 1; mouse down 1 20 2; ", "press 1 240 1; mouse down 1 240 2; "
+	for script, want := range map[string]string{
+		hello + "mouse move 490 20":                               line + "\n\n", // up to the next text
+		hello + "mouse move 490 20; mouse move 1 20":              "Hello",
+		hello + "mouse move 1 40":                                 line + "\n\none",
+		"press 1 60 1; mouse down 1 60 2; mouse move 1 40":        "one\ntwo",
+		"press 1 60 2; mouse down 1 60 3; mouse move 1 20":        line + "\n\none\ntwo",
+		"press 1 20 2; mouse down 1 20 3; mouse move 1 40":        line + "\n\none",
+		foo + "mouse move 449 240":                                text,
+		foo + "mouse move 449 240; mouse move 1 240":              "foo",
+		"press 449 240 1; mouse down 449 240 2; mouse move 1 240": text,
+		"press 1 240 2; mouse down 1 240 3; mouse move 40 240":    text,
+		hello + "mouse up 1 20; mouse move 1 60":                  "Hello",
+	} {
+		if out, errOut := runUI(exe, script+"; selection", html, css); out != "["+want+"]\n" || errOut != "" {
+			t.Errorf("%s:\ngot  %q %s\nwant %q", script, out, errOut, want)
+		}
+	}
+	// a mouse moves more often than the screen is redrawn, the selection must not lag behind
+	out, _ := runUI(exe, "mouse down 1 20; moves 1 490 20; selection", html, css)
+	if frames, sel, _ := strings.Cut(out, "\n"); sel != "["+line+"]\n" || len(frames) > 2 {
+		t.Errorf("400 moves took %s frames and selected %q", frames, sel)
 	}
 	for keys, want := range map[string][]int{"key Home; |key ctrl+Right; ": {3, 4, 8, 14, 20, 25, 30, 32, 33, 34, 38, 39, 41}, "key End; |key ctrl+Left; ": {39, 38, 35, 33, 32, 31, 26, 21, 15, 9, 5, 3, 0}} {
 		start, step, _ := strings.Cut(keys, "|")
@@ -743,9 +775,6 @@ unui.run(win, {"rows": arrays.range(0, 300), "off": 0}, {"drop": fn(s) { {"rows"
 			"press 1 40 1; scroll #list 2000; press 280 40 1 shift; scroll #list 4000; selection": rows(0, 100),
 			"press 1 40 1; scroll #list 4000; press 280 40 1 shift; click button; selection":      "",
 		} {
-			if want != "" && want[0] == '\n' {
-				want = want[1 : len(want)-1]
-			}
 			if out, errOut := runUI(exe, script, html, css); out != "["+want+"]\n" || errOut != "" {
 				t.Errorf("%s%s:\ngot  %.300q %s\nwant %.300q", script, virtual, out, errOut, want)
 			}
@@ -758,7 +787,7 @@ unui.run(win, {"rows": arrays.range(0, 300), "off": 0}, {"drop": fn(s) { {"rows"
 		if out, _ := runUI(exe, "mouse down 1 40; mouse move 290 190; wait 4000; mouse move 290 129; mouse up 290 129; selection", html, css); out != "["+rows(0, 299)+"]\n" {
 			t.Errorf("%s: held below the list selected %.100q", virtual, out)
 		}
-		if out, _ := runUI(exe, "mouse down 1 100; mouse move 290 80; wait 200; mouse up 290 80; selection", html, css); out != "["+rows(3, 3)+"]\n" && out != "[]\n" {
+		if out, _ := runUI(exe, "mouse down 1 100; mouse move 290 80; wait 200; mouse up 290 80; selection", html, css); out != "[\n]\n" {
 			t.Errorf("%s: held inside selected %.100q", virtual, out)
 		}
 	}
