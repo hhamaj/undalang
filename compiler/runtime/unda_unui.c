@@ -3278,8 +3278,10 @@ static void ui_rebuild(void) {
     ui->lists = NULL;
     ui->wants_focus = NULL;
     UiEl *root = ui_append(NULL, ui_tags[0]), *body = ui_append(root, ui_tags[1]);
-    root->key = 1;
-    body->key = 2;
+    /* what's inside hashes on from these. a small number would cancel out against
+     * a small position, and 0 means no element */
+    root->key = 1469598103934665603ull;
+    body->key = ui_hash(root->key, "body", 4);
     ui->root = root;
     ui_build(body, ui->tpl, NULL);
     for (UiEl *e = ui_find(root, ui->hot); e; e = e->parent) e->state |= UI_HOVER;

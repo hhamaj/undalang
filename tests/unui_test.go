@@ -585,6 +585,25 @@ ui.run(win, {"n": 1}, {})
 	}
 }
 
+// the second element of a page once had the same key as the page itself, and
+// scrolling one scrolled the other
+func TestUIScrollsApart(t *testing.T) {
+	exe := buildUI(t, uiViewer)
+	dir := t.TempDir()
+	html, css := filepath.Join(dir, "a.html"), filepath.Join(dir, "a.css")
+	if err := os.WriteFile(css, []byte(`body, p { margin: 0 } p { height: 350px } #list { height: 100px; overflow: auto } #list div { height: 900px }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if err := os.WriteFile(html, []byte(strings.Repeat("<section></section>", i)+`<div id="list"><div></div></div><p></p>`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut := runUI(exe, "scroll #list 30; dump", html, css); !strings.Contains(out, "div#list 0.00 0.00 ") || !strings.Contains(out, "div 0.00 -30.00 ") || errOut != "" {
+			t.Errorf("after %d elements:\n%s%s", i, out, errOut)
+		}
+	}
+}
+
 // background work gets copies: what it changes stays there, closures and
 // buffers survive the trip, failures arrive as err
 func TestUIBackgroundWork(t *testing.T) {
