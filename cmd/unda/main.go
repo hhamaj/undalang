@@ -146,7 +146,7 @@ func buildCmd(args []string) int {
 	if !ok {
 		return 1
 	}
-	opts := compiler.Options{Output: flags["o"], EmitC: flags["emit-c"]}
+	opts := compiler.Options{Output: flags["o"], EmitC: flags["emit-c"], Embed: true}
 	if opts.Output == "" && opts.EmitC == "" {
 		opts.Output = compiler.DefaultOutput(file)
 	}

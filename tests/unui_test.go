@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -508,6 +510,78 @@ unui.run(win, {"rows": arrays.range(0, 500), "row": ""}, {"go": go})
 		if _, errOut := runUI(exe, "type input", html, css); !strings.HasSuffix(errOut, "unui.scroll_to: there's no u-for directly in input\n") {
 			t.Errorf("got %s", errOut)
 		}
+	}
+}
+
+// unda build puts the files into the program, so it runs without them.
+// embedded files aren't watched, others still are read from disk
+func TestUIEmbeds(t *testing.T) {
+	cc := requireCC(t)
+	if err := exec.Command("pkg-config", "--exists", "sdl3", "freetype2", "fontconfig", "libpng", "libjpeg").Run(); err != nil {
+		t.Skip("SDL3, FreeType, fontconfig, libpng or libjpeg is not installed")
+	}
+	png, err := os.ReadFile("unui/wide.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	files := map[string]string{
+		"app.unda": `import "unui" as ui
+let win = ui.window("test", 300, 200)
+ui.load_layout(win, "pages/main.html")
+win |> ui.load_style("empty.css")
+ui.load_style(win, "main.css")
+ui.run(win, {"n": 1}, {})
+`,
+		"pages/main.html": "<!-- <img src='no.png'> -->\n<p id=\"q\">\"çay\" ?? \\ ${1 + 1}</p>\n<img alt='a > b' id=\"i\" src='../a &amp; b.png'>",
+		"main.css":        "body { margin: 0 } p { margin: 0; height: 30px } img { display: block }",
+		"empty.css":       "",
+		"a & b.png":       string(png),
+	}
+	write := func(name, text string) {
+		path := filepath.Join(src, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range files {
+		write(name, text)
+	}
+	app, exe := filepath.Join(src, "app.unda"), filepath.Join(dir, "app")
+	if err := compiler.Build(app, compiler.Options{Output: exe, CC: cc, Embed: true}); err != nil {
+		t.Fatal(err)
+	}
+	with, errOut := runUI(exe, "dump")
+	if errOut != "" || !strings.Contains(with, "img#i 0.00 30.00 ") || strings.Contains(with, "img#i 0.00 30.00 0.00") {
+		t.Fatalf("got\n%s%s", with, errOut)
+	}
+	if err := os.Rename(src, src+"-gone"); err != nil {
+		t.Fatal(err)
+	}
+	if without, errOut := runUI(exe, "dump"); without != with || errOut != "" {
+		t.Errorf("without its files the program shows\n%s%swant\n%s", without, errOut, with)
+	}
+
+	// a file that isn't there stops the build at the place that names it
+	src += "-gone"
+	os.Remove(filepath.Join(src, "a & b.png"))
+	os.Remove(filepath.Join(src, "main.css"))
+	err = compiler.Build(filepath.Join(src, "app.unda"), compiler.Options{Output: exe, CC: cc, Embed: true})
+	var diags *compiler.DiagnosticsError
+	if !errors.As(err, &diags) {
+		t.Fatalf("got %v", err)
+	}
+	var got []string
+	for _, d := range diags.Program.Diagnostics {
+		got = append(got, fmt.Sprintf("%s:%d:%d %s", filepath.Base(d.File), d.Line, d.Column, d.Message))
+	}
+	want := []string{"main.html:3:29 cannot embed pages/../a & b.png: no such file or directory", "app.unda:5:4 cannot embed main.css: no such file or directory"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
 

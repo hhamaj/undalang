@@ -1030,6 +1030,28 @@ static UValue ui_state, ui_held;
 static UValue ui_builtin_vals[32];
 static const char *ui_builtin_names[32];
 static const char *ui_dir = "."; /* the program's directory, set by the generated code */
+
+/* files `unda build` put into the program, by the path they had */
+typedef struct UiFile { const char *path, *data; size_t len; } UiFile;
+static const UiFile *ui_files; /* set by the generated code, ends with a NULL path */
+
+static const UiFile *ui_embedded(const char *path) {
+    const UiFile *f = ui_files;
+    while (f && f->path && strcmp(f->path, path)) f++;
+    return f && f->path ? f : NULL;
+}
+
+static FILE *ui_open(const char *path) {
+    const UiFile *f = ui_embedded(path);
+    return f ? fmemopen((void *)f->data, f->len, "r") : fopen(path, "rbe");
+}
+
+/* when a file was last changed, 0 when it can't be read or never changes */
+static int64_t ui_mtime(const char *path) {
+    struct stat st;
+    if (!path || ui_embedded(path) || stat(path, &st) || st.st_size == 0) return 0; /* an editor is halfway through saving */
+    return (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+}
 static FT_Library ui_ft;
 static UiFace *ui_faces = NULL;
 static UiSprite *ui_sprites = NULL;
@@ -1395,7 +1417,7 @@ static bool ui_png(FILE *f, UiBitmap *b, bool decode) {
 static bool ui_decode(const char *path, UiBitmap *b, int box_w, int box_h) {
     unsigned char magic[4] = {0};
     *b = (UiBitmap){0};
-    FILE *f = fopen(path, "rbe");
+    FILE *f = ui_open(path);
     if (!f) { snprintf(b->error, sizeof b->error, "%s", strerror(errno)); return false; }
     size_t n = fread(magic, 1, 4, f);
     rewind(f);
@@ -1526,8 +1548,7 @@ static UiImage *ui_image(const char *src) {
     const char *slash = strrchr(ui->layout_path, '/');
     if (*src != '/' && slash) sb_putn(&sb, ui->layout_path, (size_t)(slash + 1 - ui->layout_path));
     sb_puts(&sb, src);
-    struct stat st;
-    int64_t mtime = stat(sb.buf, &st) ? 0 : (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+    int64_t mtime = ui_mtime(sb.buf);
     UiImage **bucket = &ui_images[ui_hash(1469598103934665603ull, sb.buf, sb.len) % 1024], *im = *bucket;
     while (im && strcmp(im->path, sb.buf)) im = im->next;
     if (im && im->mtime == mtime) { free(sb.buf); return im; }
@@ -3363,14 +3384,8 @@ static char *ui_resolve(const char *path) {
     return sb.buf;
 }
 
-static int64_t ui_mtime(const char *path) {
-    struct stat st;
-    if (!path || stat(path, &st) || st.st_size == 0) return 0; /* an editor is halfway through saving */
-    return (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
-}
-
 static UiSrc ui_read(UiArena *a, const char *path, const char *name) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = ui_open(path);
     if (!f) u_panic("cannot open %s: %s", name, strerror(errno));
     USb sb = {0};
     char buf[8192];

@@ -20,6 +20,9 @@ type Options struct {
 	Output string
 	// EmitC also writes the generated C to this path when set
 	EmitC string
+	// Embed puts the layouts, styles and images of a unui program into the
+	// executable. without it they are read from disk and followed as they change
+	Embed bool
 	// CC overrides the C compiler, defaults to $CC and then cc
 	CC string
 }
@@ -39,7 +42,14 @@ func Build(path string, opts Options) error {
 	if prog.HasErrors() {
 		return &DiagnosticsError{Program: prog}
 	}
-	src, err := GenerateC(prog)
+	var files []embedded
+	if opts.Embed {
+		files = embedFiles(prog)
+		if prog.HasErrors() {
+			return &DiagnosticsError{Program: prog}
+		}
+	}
+	src, err := generateC(prog, files)
 	if err != nil {
 		return err
 	}

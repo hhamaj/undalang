@@ -172,6 +172,7 @@ While the program runs, saving the HTML or CSS file updates the window and keeps
   Background work shares nothing with the window: it gets copies of its argument and of the variables it uses, and changes to those stay in the background. It can't use the `unui` functions. Closing the window doesn't wait for it.
 - `unui.scroll_to(win, "#songs", i)` in a handler scrolls the element just far enough to see row `i` of the `u-for` in it, for example the row the arrow keys selected.
 - `unui.window(title, width, height, {"frame": false, "resizable": false})` leaves out the title bar and keeps the size, both are `true` otherwise.
+- `unda build` puts the files that `load_layout` and `load_style` get as a plain string into the program, and the images whose `src` in those layouts is plain text. The result is one file that runs from anywhere, as long as SDL3 and the other libraries are installed there. A file that is missing stops the build. Absolute paths and paths put together at runtime (`src="${song.cover}"`) are still read from disk. `unda run --native` reads everything from disk, that's the one that follows your changes.
 - `unui.run` returns the last state once the window closes.
 
 Not there yet: other image formats, images in backgrounds, `vertical-align`, grid, `position: sticky`, `z-index` on inline elements, shadows, transitions, media queries, text selection, IME, kerning and complex scripts, accessibility, more than one window.

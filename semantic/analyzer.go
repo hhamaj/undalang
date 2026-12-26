@@ -120,7 +120,17 @@ type Program struct {
 	// Libraries are the C compiler arguments that link what extern blocks
 	// use, like "-lm" or the absolute path of a shared library
 	Libraries []string
-	sources   map[string]string
+	// UIFiles are the files unui.load_layout and unui.load_style get as a
+	// string literal
+	UIFiles []UIFile
+	sources map[string]string
+}
+
+type UIFile struct {
+	Path   string
+	Layout bool
+	// At is where the call is, without a message
+	At diag.Diagnostic
 }
 
 // Source returns the text of the file a diagnostic points at
@@ -968,6 +978,7 @@ func (c *checker) expr(e ast.Expression, sc *scope) Type {
 		left := c.expr(e.Left, sc)
 		if call, ok := e.Right.(*ast.CallExpression); ok {
 			callee := c.expr(call.Function, sc)
+			c.uiFile(call, callee)
 			args := append([]Type{left}, c.exprs(call.Arguments, sc)...)
 			return c.call(e, callee, args)
 		}
@@ -1034,6 +1045,7 @@ func (c *checker) expr(e ast.Expression, sc *scope) Type {
 		return result
 	case *ast.CallExpression:
 		callee := c.expr(e.Function, sc)
+		c.uiFile(e, callee)
 		return c.call(e, callee, c.exprs(e.Arguments, sc))
 	case *ast.TryExpression:
 		t := c.expr(e.Value, sc)
@@ -1116,6 +1128,21 @@ func (c *checker) identifier(id *ast.Identifier, sc *scope) Type {
 		t = join(t, Type{Kind: KBuiltin, Arity: -1, Builtin: GlobalBuiltins[ref.Builtin]})
 	}
 	return t
+}
+
+// uiFile notes the file a call to unui.load_layout or unui.load_style names
+func (c *checker) uiFile(call *ast.CallExpression, callee Type) {
+	if callee.Builtin == nil || len(call.Arguments) == 0 {
+		return
+	}
+	name := callee.Builtin.Name
+	lit, ok := call.Arguments[len(call.Arguments)-1].(*ast.StringLiteral)
+	if !ok || name != "unui.load_layout" && name != "unui.load_style" {
+		return
+	}
+	line, col := ast.Position(call)
+	c.a.prog.UIFiles = append(c.a.prog.UIFiles, UIFile{Path: lit.Value, Layout: name == "unui.load_layout",
+		At: diag.Diagnostic{File: c.mod.File, Line: line, Column: col}})
 }
 
 func (c *checker) call(node ast.Node, callee Type, args []Type) Type {

@@ -30,14 +30,14 @@ var binops = map[string]string{
 	"==": "OP_EQ", "!=": "OP_NE", "&&": "OP_AND", "||": "OP_OR",
 }
 
-// GenerateC lowers an analyzed program to a single C translation unit. the
+// generateC lowers an analyzed program to a single C translation unit. the
 // program must not have any diagnostics
 //
 // every Unda frame becomes a slot array and the semantic pass already
 // resolved identifiers to (depth, slot) pairs. subexpressions go into
 // temporaries so Unda's left to right evaluation order survives C's
 // unspecified argument order
-func GenerateC(prog *semantic.Program) (string, error) {
+func generateC(prog *semantic.Program, files []embedded) (string, error) {
 	if prog.HasErrors() || prog.Main == nil {
 		return "", fmt.Errorf("cannot generate C for a program with errors")
 	}
@@ -82,12 +82,18 @@ func GenerateC(prog *semantic.Program) (string, error) {
 	out.WriteString("}\n")
 	if ui {
 		g.globalRefs(&out)
+		out.WriteString("static const UiFile u_ui_files[] = {\n")
+		for _, f := range files {
+			fmt.Fprintf(&out, "    {%s, %s, %d},\n", cString(f.path), cString(string(f.data)), len(f.data))
+		}
+		out.WriteString("    {NULL, NULL, 0}};\n")
 	}
 	out.WriteString("static UValue u_program_main(void) {\n")
 	if ui {
 		out.WriteString("    ui_globals = fn_globals;\n")
 		// layouts and styles are found next to the program's source
 		fmt.Fprintf(&out, "    ui_dir = %s;\n", cString(prog.Main.Dir))
+		out.WriteString("    ui_files = u_ui_files;\n")
 		out.WriteString("    ui_roots = u_gc_root_count;\n")
 	}
 	fmt.Fprintf(&out, "    return mod_%d_body();\n}\n", prog.Main.ID)

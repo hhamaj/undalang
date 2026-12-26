@@ -79,6 +79,8 @@ The rule for CSS: whatever is supported means exactly what it means in Chromium,
 
 `u-virtual` lists guess their rows at build time from what the last layout measured (`ui_rows`, kept in `UiKeep`), and `ui_measure_lists` checks the guess after layout and asks for another round (`ui->again`) when it was wrong. The rows that aren't built are a spacer (`UiEl.rows`), which has to take exactly the space the rows would.
 
+`unda build` embeds layouts, styles and images (`compiler/embed.go`, `ui_files` in C), `unda run --native` and tests that call `compiler.Build` without `Embed` read them from disk. Open files of the program through `ui_open`, it knows both.
+
 Images are decoded by one plain thread (`ui_pic_thread`) that runs no Unda code. It owns a `UiPic` while it's `PIC_BUSY`, everything else about pictures belongs to the window's thread. Image files are untrusted input: size checks go before allocations, and a bad file is a message on stderr, never a panic.
 
 `UNDA_UI_SCRIPT` drives a window without a person (click, type, dump, shot, bench; see the comment above `ui_query`). With `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software` it needs no display. To check memory safety, build the `--emit-c` output with `-fsanitize=address,undefined` and run it with a huge `UNDA_GC_THRESHOLD`, the collector's stack scan trips ASan.
